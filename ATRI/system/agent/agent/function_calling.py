@@ -1900,27 +1900,41 @@ def register_function_calling():
 
             if not llm_manager.has_slot("schedule"):
                 return "未配置日程模型，无法填入日程"
+            from .life.model import format_time, get_now_date
+
+            moment = now()
+            plan_date = date or get_now_date(moment)
+            is_today = plan_date == get_now_date(moment)
+            current_time = format_time(moment.hour * 60 + moment.minute)
             routine = life.routine()
-            state = life.location(date)
-            current = life.schedule_summary(date)
+            state = life.location(plan_date)
+            current = life.schedule_summary(plan_date)
             home = life.home_summary()
+            time_context = (
+                f"计划日期：{plan_date}；当前时间：{current_time}。"
+                "只安排当前时间之后尚未结束的活动；正在进行的活动从当前时间开始，"
+                "不要输出已经结束的安排。\n"
+                if is_today
+                else f"计划日期：{plan_date}；请按当天完整时段安排。\n"
+            )
             prompt = (
-                "为亚托莉填入今天的日程片段。\n"
-                f"角色：{ATRI.get_role_prompt()}\n"
-                f"固定作息（撞上会自动挪动或拆段）：\n"
+                "为亚托莉填入日程片段。\n"
+                + time_context
+                + f"角色：{ATRI.get_role_prompt()}\n"
+                + "固定作息（撞上会自动挪动或拆段）：\n"
                 + "\n".join(
                     f"- {slot.start.strftime('%H:%M')}-{slot.end.strftime('%H:%M')} "
                     f"{slot.place}：{slot.activity}"
                     for slot in routine.slots
                 )
                 + "\n"
-                f"现在的位置：{state.describe()}\n"
-                f"现有安排：\n{current or '无'}\n"
-                f"家的位置与周边：{home or '无'}\n"
-                f"她的想法：{hint}\n"
-                '只输出 JSON：{"entries": [...]}。每条包含 start、end、kind（stay/travel）、'
-                "activity；stay 用 place，travel 用 from/to。"
-                "地点变化必须写 travel；出门了必须安排回家。最多 12 条，每条活动不超过 60 字。"
+                + f"现在的位置：{state.describe()}\n"
+                + f"现有安排：\n{current or '无'}\n"
+                + f"家的位置与周边：{home or '无'}\n"
+                + f"她的想法：{hint}\n"
+                + '只输出 JSON：{"entries": [...]}。每条包含 start、end、kind（stay/travel）、'
+                + "activity；stay 用 place，travel 用 from/to。"
+                + "地点变化必须写 travel；出门了必须安排回家。最多 12 条，每条活动不超过 60 字。"
             )
             try:
                 response = await llm_manager.call_agent(

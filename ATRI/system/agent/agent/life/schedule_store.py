@@ -240,6 +240,27 @@ class ScheduleStore:
                 message="；".join(warnings) or "没有可用的日程条目",
                 warnings=warnings,
             )
+        if now_min is not None:
+            future: list[ScheduleEntry] = []
+            for entry in normalized:
+                if entry.end_min <= now_min:
+                    warnings.append(
+                        f"已跳过过去的安排 {format_time(entry.start)}-{format_time(entry.end)}"
+                    )
+                    continue
+                if entry.start_min < now_min:
+                    entry = self._clone(entry, start=format_time(now_min))
+                    warnings.append(
+                        f"正在进行的安排已从 {format_time(now_min)} 开始计入"
+                    )
+                future.append(entry)
+            normalized = future
+            if not normalized:
+                return FillResult(
+                    ok=False,
+                    message="没有尚未结束的安排可填入",
+                    warnings=warnings,
+                )
 
         # 昨天跨零点的尾巴已经发生，不许挪动，也不落盘。
         carried = self.carried_entries(date)

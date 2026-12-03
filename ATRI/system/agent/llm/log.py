@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import atexit
 import contextlib
+import hashlib
 import json
 import re
 import shutil
@@ -31,6 +32,15 @@ MAX_TEXT_CHARS = 100_000
 MAX_RECORD_CHARS = 500_000
 """单次调用记录的最大字符数，避免单条记录把日志文件顶过 10MB"""
 
+DEDUP_MIN_CHARS = 256
+"""参与跨调用去重的最小文本长度，短内容通常不值得引用"""
+
+DEDUP_MAX_FRAGMENTS = 64
+"""每次进程最多保留的去重片段数"""
+
+DEDUP_MAX_CHARS = 2_000_000
+"""去重字典的文本内存上限"""
+
 _LOG_FILE_PATTERN = re.compile(r"^llm-(\d{8}-\d{6}(?:-\d+)?)(?:\..*)?\.log$")
 _LEGACY_DIR_PATTERN = re.compile(r"^\d{8}-\d{6}(?:-\d+)?$")
 
@@ -38,6 +48,8 @@ _log_file: Path | None = None
 _sink_id: int | None = None
 _initialized = False
 _atexit_registered = False
+_dedup_fragments: dict[str, str] = {}
+_dedup_chars = 0
 
 _llm_logger = logger.bind(**{LLM_LOG_EXTRA: True})
 
@@ -78,6 +90,8 @@ def _prune_runs(root: Path) -> None:
         for path in runs[run_id]:
             with contextlib.suppress(OSError):
                 path.unlink()
+        with contextlib.suppress(OSError):
+            shutil.rmtree(root / f"llm-{run_id}-fragments")
 
 
 def init_llm_log(log_root: Path | None = None) -> Path | None:
@@ -86,6 +100,7 @@ def init_llm_log(log_root: Path | None = None) -> Path | None:
     if _initialized:
         return _log_file
     _initialized = True
+    _reset_dedup_fragments()
     if not _atexit_registered:
         atexit.register(flush_llm_log)
         _atexit_registered = True
@@ -93,7 +108,8 @@ def init_llm_log(log_root: Path | None = None) -> Path | None:
         root = log_root or LLM_LOG_DIR
         root.mkdir(parents=True, exist_ok=True)
         _remove_legacy_run_dirs(root)
-        _log_file = root / f"llm-{_new_run_id(root)}.log"
+        run_id = _new_run_id(root)
+        _log_file = root / f"llm-{run_id}.log"
         _sink_id = logger.add(
             _log_file,
             rotation=MAX_LOG_SIZE,
@@ -122,6 +138,7 @@ def shutdown_llm_log() -> None:
     _sink_id = None
     _log_file = None
     _initialized = False
+    _reset_dedup_fragments()
 
 
 def flush_llm_log() -> None:
@@ -134,6 +151,95 @@ def _clip(text: str, limit: int = MAX_TEXT_CHARS) -> str:
     if len(text) <= limit:
         return text
     return f"{text[:limit]}\n...[已截断，共 {len(text)} 字符]"
+
+
+def _reset_dedup_fragments() -> None:
+    """清空本次日志运行的去重字典。"""
+    global _dedup_chars
+    _dedup_fragments.clear()
+    _dedup_chars = 0
+
+
+def _fragment_cache_dir() -> Path | None:
+    if _log_file is None:
+        return None
+    return _log_file.parent / f"{_log_file.stem}-fragments"
+
+
+def _store_fragment(digest: str, block: str) -> str | None:
+    """记录片段定义，并返回可持久搜索的 ID。"""
+    global _dedup_chars
+    cache_dir = _fragment_cache_dir()
+    if cache_dir is None:
+        return None
+    key = digest
+    suffix = 1
+    while key in _dedup_fragments and _dedup_fragments[key] != block:
+        key = f"{digest}-{suffix}"
+        suffix += 1
+    if key in _dedup_fragments:
+        return key
+    if (
+        len(_dedup_fragments) >= DEDUP_MAX_FRAGMENTS
+        or _dedup_chars + len(block) > DEDUP_MAX_CHARS
+    ):
+        return None
+    try:
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        (cache_dir / f"{key}.txt").write_text(block, encoding="utf-8")
+    except OSError as exc:
+        log.warning(f"保存 LLM 日志片段失败：{exc}")
+        return None
+    _dedup_fragments[key] = block
+    _dedup_chars += len(block)
+    return key
+
+
+def _dedupe_repeated_blocks(text: str) -> str:
+    """把重复长段落替换为可在本次日志文件组中查找的片段引用。"""
+    if not text or len(text) < DEDUP_MIN_CHARS:
+        return text
+    cache_dir = _fragment_cache_dir()
+    if cache_dir is None:
+        return text
+
+    output: list[str] = []
+    paragraph: list[str] = []
+
+    def flush_paragraph() -> None:
+        block = "".join(paragraph)
+        paragraph.clear()
+        if len(block.strip()) < DEDUP_MIN_CHARS:
+            output.append(block)
+            return
+
+        digest = hashlib.sha256(block.encode("utf-8")).hexdigest()
+        key = digest
+        suffix = 1
+        while key in _dedup_fragments and _dedup_fragments[key] != block:
+            key = f"{digest}-{suffix}"
+            suffix += 1
+        if key in _dedup_fragments:
+            output.append(
+                f"[重复片段引用: sha256:{key}，原文见 {cache_dir.name}/{key}.txt]\n"
+            )
+            return
+
+        stored_id = _store_fragment(digest, block)
+        if stored_id is None:
+            output.append(block)
+            return
+        output.append(f"[片段定义: sha256:{stored_id}]\n")
+        output.append(block)
+
+    for line in text.splitlines(keepends=True):
+        if line.strip():
+            paragraph.append(line)
+        else:
+            flush_paragraph()
+            output.append(line)
+    flush_paragraph()
+    return "".join(output)
 
 
 def _render_part(part: LLMContent) -> str:
@@ -246,7 +352,7 @@ def _format_call(
             f"类型={model_type} | 事件={event} | 耗时={duration:.3f}s | {status}"
         ),
         "--- 输入 ---",
-        _render_content(content),
+        _dedupe_repeated_blocks(_render_content(content)),
     ]
     if error is None:
         lines.extend(["--- 输出 ---", _render_response(response)])

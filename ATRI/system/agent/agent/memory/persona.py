@@ -17,6 +17,9 @@ _EMO_TAG = re.compile(r"\u200b\[emo:(-?\d+(?:\.\d+)?)\]$")
 #: 渲染成人话时要去掉——留着就是让模型读日志。
 _SOURCE_TAG = re.compile(r"\[(?:人物|聊天|群)ID\s*:[^\]]*\]")
 
+#: 冲突合并时插进正文的分隔标记（`memory/database.py` 的 merge 分支）。
+_MERGE_MARK = re.compile(r"\n?\[MERGED\]\n?")
+
 #: 时间质感的分档：(秒, 措辞)。刻意模糊——人不会记得精确时间戳。
 _AGE_BUCKETS = (
     (60 * 60 * 6, "刚刚"),
@@ -64,11 +67,13 @@ def strip_timestamp(text: str, keep_emotion: bool = False) -> str:
     前缀是写入时为了排序加的，对读者是噪声；时间感由 `time_text` 用
     相对措辞重建，比绝对时间戳更像回忆。情绪标记同理——它是给
     `pick_weighted` 用的元数据，不该显示给用户或模型看。
-    来源标记（人物/聊天/群 ID）只用于归属判断，同样要剥掉。
+    来源标记（人物/聊天/群 ID）只用于归属判断，同样要剥掉；
+    `[MERGED]` 是库内部的合并分隔符，剥掉后两句仍然成立。
     """
     body = str(text or "").strip()
     body = _TS_PREFIX.sub("", body, count=1).strip() or body
     body = _SOURCE_TAG.sub("", body).strip() or body
+    body = _MERGE_MARK.sub("\n", body).strip() or body
     if not keep_emotion:
         body = _EMO_TAG.sub("", body).strip() or body
     return body
@@ -88,11 +93,11 @@ def time_text(created_at: float | None, now: float | None = None) -> str:
 
 def _as_items(memories: Any) -> list[str]:
     """接受 str / list[str] / list[dict]，统一成纯文本条目。"""
-    return [text for text, _ in _as_entries(memories)]
+    return [entry[0] for entry in _as_entries(memories)]
 
 
-def _as_entries(memories: Any) -> list[tuple[str, float]]:
-    """取出 (文本, 情绪强度) 对。
+def _as_entries(memories: Any) -> list[tuple[str, float, str]]:
+    """取出 (文本, 情绪强度, 时间措辞) 三元组。
 
     情绪有三个来源，按优先级：
     1. dict 的 ``metadata.emotion``（数据库行）
@@ -100,14 +105,16 @@ def _as_entries(memories: Any) -> list[tuple[str, float]]:
     3. 纯文本末尾的 ``\\u200b[emo:x]`` 标记（``USERDATA`` 里的记忆）
 
     都没有就按 0 处理——老数据不该因为缺字段而被丢掉。
+    时间措辞只对有 ``created_at`` 的行生成，纯文本记忆没有时间戳，留空。
     """
     if not memories:
         return []
     if isinstance(memories, str):
-        return [(strip_timestamp(memories), abs(read_emotion(memories)))]
-    entries: list[tuple[str, float]] = []
+        return [(strip_timestamp(memories), abs(read_emotion(memories)), "")]
+    entries: list[tuple[str, float, str]] = []
     for item in memories:
         emotion = 0.0
+        hint = ""
         if isinstance(item, dict):
             text = str(item.get("content") or "").strip()
             raw = item.get("emotion")
@@ -117,23 +124,24 @@ def _as_entries(memories: Any) -> list[tuple[str, float]]:
                 emotion = abs(float(raw or 0.0))
             except (TypeError, ValueError):
                 emotion = 0.0
+            hint = time_text(item.get("created_at"))
             text = strip_timestamp(text)
         else:
             text = str(item or "")
             emotion = abs(read_emotion(text))
             text = strip_timestamp(text)
         if text:
-            entries.append((text, min(1.0, emotion)))
+            entries.append((text, min(1.0, emotion), hint))
     return entries
 
 
 def pick_weighted(
-    entries: list[tuple[str, float]],
+    entries: list[tuple[str, float, str]],
     limit: int,
     *,
     rng: random.Random | None = None,
-) -> list[str]:
-    """按情绪强度加权挑选，返回**由新到旧**的文本列表。
+) -> list[tuple[str, str]]:
+    """按情绪强度加权挑选，返回**由新到旧**的 (文本, 时间措辞) 列表。
 
     三条设计约束：
 
@@ -148,7 +156,7 @@ def pick_weighted(
     if limit <= 0 or not entries:
         return []
     if len(entries) <= limit:
-        return [text for text, _ in entries]
+        return [(text, hint) for text, _, hint in entries]
 
     rng = rng or random
     anchor = min(2, limit)
@@ -165,7 +173,7 @@ def pick_weighted(
         weights.pop(pick)
 
     final = sorted(guaranteed_idx + chosen)
-    return [entries[i][0] for i in final]
+    return [(entries[i][0], entries[i][2]) for i in final]
 
 
 def render_memories(
@@ -192,14 +200,15 @@ def render_memories(
     picked = pick_weighted(entries, limit)
     lines: list[str] = []
     used = 0
-    for text in picked:
+    for text, hint in picked:
         body = strip_timestamp(text)
         if not body:
             continue
-        if used + len(body) > budget:
+        line = f"{hint}，{body}" if hint else body
+        if used + len(line) > budget:
             break
-        lines.append(body)
-        used += len(body)
+        lines.append(line)
+        used += len(line)
     if not lines:
         return ""
 

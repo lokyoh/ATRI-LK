@@ -19,7 +19,7 @@ from .function_permission import (
 )
 from .history import History
 from .memory.manage import memory_manager
-from .memory.persona import tag_emotion
+from .memory.persona import strip_timestamp, tag_emotion
 from .sender import ChatSender
 from .state import feel
 from .telemetry import telemetry
@@ -32,6 +32,21 @@ USER_MEMORY_LIMIT = 11
 
 #: 亚托莉自我记忆的条数上限。
 SELF_MEMORY_LIMIT = 8
+
+#: 好感度的取值范围。写侧必须自己夹住：签到抽卡按 love/100 算概率，
+#: 越界会让下游恒真。
+LOVE_MIN = -1000
+LOVE_MAX = 1000
+
+
+def _resolve_account(user_id: str) -> str:
+    """解析到主账号；解析失败退回原值，不因为查不到就拒绝。"""
+    try:
+        from ATRI.system.lkapi.entity.user import user_manager
+
+        return str(user_manager.resolve_user_id(user_id) or user_id)
+    except Exception:
+        return str(user_id or "")
 
 
 class FunctionCallingArg:
@@ -882,7 +897,8 @@ def register_function_calling():
             num = data.data.get("num", 0)
             if num:
                 user_info = get_user_info(data.sender_id)
-                user_info.love = user_info.love + num
+                before = int(user_info.love or 0)
+                user_info.love = max(LOVE_MIN, min(LOVE_MAX, before + int(num)))
                 save_user_info(data.sender_id, user_info)
                 return (
                     f"用户 {data.sender_id} 好感度变化：{num}, 当前值：{user_info.love}"
@@ -1143,6 +1159,8 @@ def register_function_calling():
         function_name = "alias"
         aliases = ("user_alias",)
         scope = FunctionScope.CHAT
+        # 整行读改写 USERDATA，并发会互相覆盖。
+        parallel_safe = False
         description = (
             "记下或忘掉一个人的别名（外号、习惯称呼）。\n"
             "什么时候用：有人说「叫我小 A」「他外号是 A 酱」，"
@@ -1198,6 +1216,8 @@ def register_function_calling():
         function_name = "profile"
         aliases = ("user_profile",)
         scope = FunctionScope.CHAT
+        # 整行读改写 USERDATA，且会调模型，并发会互相覆盖。
+        parallel_safe = False
         description = "获取或修改指定用户的用户画像。用户画像是用于存储用户的个性化信息和偏好设置的文本数据，它可以包含用户的兴趣、行为模式、偏好设置等信息，用于在与用户交互时提供更个性化的体验。同时也可以用于存储你对用户的看法和评价，可以多次调用"
         args: ClassVar = [
             FunctionCallingArg(
@@ -1209,7 +1229,7 @@ def register_function_calling():
             FunctionCallingArg(
                 name="profile_change",
                 _type="str",
-                description="如何更改用户画像，除自己以外的人物全都使用用户ID，仅在change操作时需要",
+                description="如何更改用户画像，仅能改你自己（对话人）的画像，仅在change操作时需要",
             ),
         ]
 
@@ -1221,12 +1241,18 @@ def register_function_calling():
 
         @staticmethod
         async def call(data: FunctionCallingData):
-            user_id = data.data.get("user_id")
+            user_id = str(data.data.get("user_id") or "").strip()
             opt = data.data.get("opt")
             profile_change = data.data.get("profile_change")
             if opt == "get":
                 return UserProfile.get_profile(user_id)
             elif opt == "change":
+                # 只允许改对话人自己的画像：这个字段每轮都进提示词，
+                # 放开等于谁都能改写她对第三人的判断。
+                if not user_id or _resolve_account(user_id) != _resolve_account(
+                    data.sender_id
+                ):
+                    return "只能修改你自己（当前对话人）的用户画像"
                 log.info(f"用户 {user_id} 更改画像：{profile_change}")
                 now_user_profile = await UserProfile.change_profile(
                     user_id, profile_change
@@ -1463,24 +1489,22 @@ def register_function_calling():
         def can_enable(cls) -> EnableCheck:
             if not config.get("search.enable"):
                 return EnableCheck(available=False, reason="未启用联网搜索")
+            provider = str(config.get("search.provider") or "").strip().lower()
+            if provider != "tavily":
+                return EnableCheck(
+                    available=False, reason=f"暂不支持搜索服务 {provider or '(空)'}"
+                )
             if not config.get("search.api_key"):
                 return EnableCheck(available=False, reason="未配置搜索 API 密钥")
             return EnableCheck()
 
         @staticmethod
         async def call(data: FunctionCallingData):
-            """
-            搜索网络信息
-            支持多种搜索引擎和网站
-            """
             query = data.data.get("query", "")
             if not query:
                 return "请提供搜索关键词"
             try:
-                # 构建搜索 URL
                 url = "https://api.tavily.com/search"
-                log.debug(f"搜索：{url}")
-                # 发送请求
                 response = await request.post(
                     url,
                     headers={
@@ -1499,10 +1523,9 @@ def register_function_calling():
                     resp = response.json()
                     log.info(f"{query} 搜索结果：\n{resp['answer']}")
                     return resp["answer"]
-                else:
-                    error_msg = f"搜索失败，状态码：{response.status_code}"
-                    log.warning(error_msg)
-                    return error_msg
+                error_msg = f"搜索失败，状态码：{response.status_code}"
+                log.warning(error_msg)
+                return error_msg
             except Exception as e:
                 error_msg = f"搜索出错：{e}"
                 log.error(error_msg)
@@ -1535,8 +1558,8 @@ def register_function_calling():
             ),
             FunctionCallingArg(
                 name="del",
-                _type="list[int]",
-                description="需要删除的记忆列表索引,请积极删除无用与过期的记忆,可选",
+                _type="str",
+                description="要忘掉的记忆内容（原样片段即可），请积极删除无用与过期的记忆,可选",
             ),
         ]
 
@@ -1549,11 +1572,9 @@ def register_function_calling():
 
         @staticmethod
         async def call(data: FunctionCallingData):
-            # 处理记忆变更
             mem = data.data.get("mem")
-            del_index = data.data.get("del")
+            unwanted = str(data.data.get("del") or "").strip()
             emotion = data.data.get("emotion")
-            # 新增记忆
             user_info = get_user_info(data.sender_id)
             msg = []
             if mem:
@@ -1572,19 +1593,21 @@ def register_function_calling():
                 log.debug(
                     f"用户 {data.sender_id} 新增记忆：{now().strftime('%Y年%m月%d日%a-%H时%M分')} {mem} (情绪 {value:+.2f})"
                 )
-            if del_index:
-                if type(del_index) is int:
-                    del_index = [del_index]
-                del_index.sort(reverse=True)
-                for index in del_index:
-                    try:
-                        index: int
-                        user_info.memory.pop(index)
-                        log.debug(f"用户 {data.sender_id} 删除记忆：{index}")
-                        msg.append(f"删除记忆：{index}")
-                    except IndexError:
-                        log.warning(f"用户 {data.sender_id} 删除记忆失败：{index}")
-                        msg.append(f"删除记忆失败：{index}")
+            if unwanted:
+                # 按内容删：模型看得见记忆正文，看不见列表下标。
+                kept = [
+                    item
+                    for item in user_info.memory
+                    if unwanted not in strip_timestamp(item)
+                ]
+                removed = len(user_info.memory) - len(kept)
+                user_info.memory = kept
+                log.debug(f"用户 {data.sender_id} 删除记忆 {removed} 条：{unwanted}")
+                msg.append(
+                    f"已忘记 {removed} 条"
+                    if removed
+                    else f"没有找到包含「{unwanted}」的记忆"
+                )
             save_user_info(data.sender_id, user_info)
             return msg
 
@@ -1714,9 +1737,15 @@ def register_function_calling():
             reinforce = data.data.get("reinforce", 0.1)
             if memory_id is None:
                 return "请提供要采用的记忆 ID"
-            return await memory_manager.access_memory(
-                {"id": int(memory_id)}, float(reinforce)
+            row = await memory_manager.access_memory(
+                {"id": int(memory_id)},
+                float(reinforce),
+                chat_id=data.chat_id,
+                subject=data.sender_id,
             )
+            if row is None:
+                return "这条记忆不属于当前会话，不能采用"
+            return row
 
     FunctionCallingManager.register(AccessMemoryFunctionCalling)
 

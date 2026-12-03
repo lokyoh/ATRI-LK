@@ -15,6 +15,8 @@ from .database import (
     SELF_SUBJECT,
     VALID_UNTIL_KEY,
     MemoryDB,
+    chat_scope,
+    person_scope,
     public_view,
 )
 
@@ -132,6 +134,25 @@ def _subject_of(memory: str) -> str:
 
 def _has_embedding_model() -> bool:
     return llm_manager.has_slot("embedding")
+
+
+def _in_scope(row: dict[str, Any], chat_id: str | None, subject: str | None) -> bool:
+    """这条记忆能不能在当前会话/主体下被取用。口径与检索一致。
+
+    读不出归属的旧数据当全局（``chat_scope`` / ``person_scope`` 返回空串），
+    与她自己的经历一律放行——与 `query_by_vector` 的 ``include_self`` 同义。
+    """
+    meta = row.get("metadata") or {}
+    content = str(row.get("content") or "")
+    if chat_id is not None:
+        row_chat = chat_scope(meta, content)
+        if row_chat and row_chat != str(chat_id):
+            return False
+    if subject is not None:
+        row_subject = person_scope(meta, content)
+        if row_subject and row_subject != str(subject) and row_subject != SELF_SUBJECT:
+            return False
+    return True
 
 
 class MemoryManager:
@@ -252,11 +273,27 @@ class MemoryManager:
         return self.database.memories_by_date(date)
 
     async def access_memory(
-        self, memory: dict[str, Any], reinforce: float = 0.1
+        self,
+        memory: dict[str, Any],
+        reinforce: float = 0.1,
+        *,
+        chat_id: str | None = None,
+        subject: str | None = None,
     ) -> dict[str, Any] | None:
+        """采用并强化一条记忆；给了 chat_id / subject 就先行归属校验。
+
+        不给这两个参数只有后台用途（运维、测试）。对话链路必须给：
+        否则 A 群检索到的 id 在 B 群也能被强化，写侧的会话隔离就破了。
+        """
         memory_id = memory.get("id")
         if memory_id is None:
             return None
+        if chat_id is not None or subject is not None:
+            row = self.database.get_memory(int(memory_id))
+            if row is None:
+                return None
+            if not _in_scope(row, chat_id, subject):
+                return None
         return self.database.access_memory(int(memory_id), reinforce)
 
     async def add_memory(

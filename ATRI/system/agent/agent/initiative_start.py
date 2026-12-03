@@ -221,7 +221,7 @@ def _schedule_entries():
 def _pick_from_life(
     spoken_set: set[str], *, minute: int | None = None
 ) -> Opening | None:
-    """从今天的日程里挑一段已经开始的事。
+    """从今天的日程里挑一段正在进行的事。
 
     自己填的条目优先，固定作息只作兜底。
     :param minute: 当天窗口内的分钟数；None 表示此刻。
@@ -235,14 +235,14 @@ def _pick_from_life(
         entry
         for entry in entries
         if entry.kind is EntryKind.STAY
-        and entry.start_min <= minute
+        and entry.start_min <= minute <= entry.end_min
         and _tellable(entry)
     ]
     if not candidates:
         return None
 
-    candidates.sort(key=lambda e: (e.source != "routine", e.end_min))
-    entry = candidates[-1]
+    candidates.sort(key=lambda e: (e.source == "routine", -e.start_min))
+    entry = candidates[0]
     text = (
         f"今天{format_time(entry.start)}到{format_time(entry.end)}"
         f"我在{entry.place}，{entry.activity}"

@@ -417,7 +417,7 @@ class AgentConfig(PluginConfig):
         "搜索API配置",
         children={
             "enable": Field(bool, False, "启用联网搜索"),
-            "provider": Field(str, "tavily", "搜索服务"),
+            "provider": Field(str, "tavily", "搜索服务", "目前只支持 tavily"),
             "api_key": Field(str, "", "搜索 API 密钥"),
         },
     )

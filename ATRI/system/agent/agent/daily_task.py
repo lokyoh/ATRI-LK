@@ -79,6 +79,11 @@ async def agent_cleanup_task():
     if removed_files > 0:
         log.info(f"清理了 {removed_files} 个聊天历史文件")
 
+    # 服务消息流水是旁路记录，同样按天分文件、同样要清。
+    removed_notices = _cleanup_chat_files(plugin.get_path() / "notice")
+    if removed_notices > 0:
+        log.info(f"清理了 {removed_notices} 个服务消息文件")
+
     current_time = now()
     target_year = current_time.year - 2
     start_of_year = current_time.replace(

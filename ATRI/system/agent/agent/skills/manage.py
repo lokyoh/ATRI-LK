@@ -322,10 +322,10 @@ class SkillManager:
             MAX_SKILL_READ_CHARS,
             max(1, int(skill.max_read_chars or DEFAULT_MAX_READ_CHARS)),
         )
-        if limit <= 0:
-            limit = cap
-        limit = min(int(limit), cap)
+        requested = 0 if limit <= 0 else int(limit)
+        limit = cap if requested <= 0 else min(requested, cap)
         offset = max(0, int(offset or 0))
+        clamped = f"\n（单次最多 {cap} 字，已按上限截断）" if requested > cap else ""
 
         title = f"# {skill.name}"
         if skill.description:
@@ -338,7 +338,7 @@ class SkillManager:
                 body = skill.content[match.start : match.end].strip()
                 if len(body) > limit:
                     body = body[:limit] + "\n…（章节过长，已截断）"
-                return f"{title}\n\n{body}"
+                return f"{title}\n\n{body}{clamped}"
             chapter_list = "、".join(sections) or "（无章节）"
             return (
                 f"{title}\n\n章节「{section}」不存在。"
@@ -359,7 +359,7 @@ class SkillManager:
         head = title
         if sections:
             head += "\n\n可用章节（可用 section 精确读取）：" + "、".join(sections)
-        return f"{head}\n\n{body}{tail}"
+        return f"{head}\n\n{body}{clamped}{tail}"
 
     def save_user(
         self,

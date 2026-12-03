@@ -75,7 +75,7 @@ async def _prefetch_memory(chat_id: str, user_id: str, message: str) -> str:
         return ""
     rendered = render_memories(
         "",
-        [row["content"] for row in rows],
+        rows,
         limit=len(rows),
         budget=300,
         heading="刚才聊到的事让你想起了这些（自然地想起，不要逐条复述）：",

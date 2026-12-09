@@ -20,8 +20,6 @@ from .service import plugin
 
 PROVIDER_CONFIG_FILE = SYS_CONFIG_DIR / "provider.yml"
 
-_MODEL_OPTION_DEFAULT = "（默认分配）"
-
 _MODEL_OPTION_DEFAULT_EMBEDDING = "（默认：取第一个）"
 
 

@@ -35,11 +35,20 @@ MAX_RECORD_CHARS = 500_000
 DEDUP_MIN_CHARS = 256
 """参与跨调用去重的最小文本长度，短内容通常不值得引用"""
 
-DEDUP_MAX_FRAGMENTS = 64
-"""每次进程最多保留的去重片段数"""
+DEDUP_MIN_TAIL = 24
+"""续写至少要比原块多这么多字，才值得拆成「引用 + 新增」"""
+
+DEDUP_MAX_FRAGMENTS = 128
+"""已写盘的片段上限；超出按最久未用淘汰（文件保留，引用仍可解析）"""
 
 DEDUP_MAX_CHARS = 2_000_000
-"""去重字典的文本内存上限"""
+"""已写盘片段的文本内存上限"""
+
+DEDUP_MAX_PENDING = 128
+"""只出现过一次、等着第二次的块上限"""
+
+DEDUP_MAX_PENDING_CHARS = 1_000_000
+"""待定块的文本内存上限"""
 
 _LOG_FILE_PATTERN = re.compile(r"^llm-(\d{8}-\d{6}(?:-\d+)?)(?:\..*)?\.log$")
 _LEGACY_DIR_PATTERN = re.compile(r"^\d{8}-\d{6}(?:-\d+)?$")
@@ -48,8 +57,7 @@ _log_file: Path | None = None
 _sink_id: int | None = None
 _initialized = False
 _atexit_registered = False
-_dedup_fragments: dict[str, str] = {}
-_dedup_chars = 0
+_dedup: _FragmentStore | None = None
 
 _llm_logger = logger.bind(**{LLM_LOG_EXTRA: True})
 
@@ -96,11 +104,10 @@ def _prune_runs(root: Path) -> None:
 
 def init_llm_log(log_root: Path | None = None) -> Path | None:
     """初始化 LLM 日志，返回本轮日志文件；重复调用不会重复创建。"""
-    global _atexit_registered, _initialized, _log_file, _sink_id
+    global _atexit_registered, _dedup, _initialized, _log_file, _sink_id
     if _initialized:
         return _log_file
     _initialized = True
-    _reset_dedup_fragments()
     if not _atexit_registered:
         atexit.register(flush_llm_log)
         _atexit_registered = True
@@ -121,7 +128,9 @@ def init_llm_log(log_root: Path | None = None) -> Path | None:
             backtrace=False,
             diagnose=False,
         )
+        _dedup = _FragmentStore(root / f"llm-{run_id}-fragments")
         _prune_runs(root)
+        _log_header()
     except Exception as exc:
         _log_file = None
         _sink_id = None
@@ -131,14 +140,14 @@ def init_llm_log(log_root: Path | None = None) -> Path | None:
 
 def shutdown_llm_log() -> None:
     """移除 LLM 日志 sink（主要供测试使用）。"""
-    global _initialized, _log_file, _sink_id
+    global _dedup, _initialized, _log_file, _sink_id
     if _sink_id is not None:
         with contextlib.suppress(ValueError):
             logger.remove(_sink_id)
     _sink_id = None
     _log_file = None
     _initialized = False
-    _reset_dedup_fragments()
+    _dedup = None
 
 
 def flush_llm_log() -> None:
@@ -153,93 +162,170 @@ def _clip(text: str, limit: int = MAX_TEXT_CHARS) -> str:
     return f"{text[:limit]}\n...[已截断，共 {len(text)} 字符]"
 
 
+def _log_header() -> None:
+    """在本轮日志开头写一次片段目录说明，正文里的引用才找得到原文。"""
+    if _log_file is None or _dedup is None:
+        return
+    _llm_logger.info(
+        f"# 重复片段只写一次：[#fN] 表示 {_dedup.cache_dir.name}/fN.txt"
+        "（[续写 #fM ← #fN +K 字] 表示本块 = fN.txt 再接上列出的 K 个字）"
+    )
+
+
 def _reset_dedup_fragments() -> None:
-    """清空本次日志运行的去重字典。"""
-    global _dedup_chars
-    _dedup_fragments.clear()
-    _dedup_chars = 0
+    """清空本次日志运行的去重状态（主要供测试使用）。"""
+    if _dedup is not None:
+        _dedup.reset()
 
 
-def _fragment_cache_dir() -> Path | None:
-    if _log_file is None:
-        return None
-    return _log_file.parent / f"{_log_file.stem}-fragments"
+class _FragmentStore:
+    """跨调用去重：重复的长块只写一次，日志里留引用。
 
+    块第一次出现时原文照写并记为待定；第二次出现才写进片段目录，
+    这样「只出现一次的历史记录」不会撑爆片段预算。
+    """
 
-def _store_fragment(digest: str, block: str) -> str | None:
-    """记录片段定义，并返回可持久搜索的 ID。"""
-    global _dedup_chars
-    cache_dir = _fragment_cache_dir()
-    if cache_dir is None:
-        return None
-    key = digest
-    suffix = 1
-    while key in _dedup_fragments and _dedup_fragments[key] != block:
-        key = f"{digest}-{suffix}"
-        suffix += 1
-    if key in _dedup_fragments:
-        return key
-    if (
-        len(_dedup_fragments) >= DEDUP_MAX_FRAGMENTS
-        or _dedup_chars + len(block) > DEDUP_MAX_CHARS
-    ):
-        return None
-    try:
-        cache_dir.mkdir(parents=True, exist_ok=True)
-        (cache_dir / f"{key}.txt").write_text(block, encoding="utf-8")
-    except OSError as exc:
-        log.warning(f"保存 LLM 日志片段失败：{exc}")
-        return None
-    _dedup_fragments[key] = block
-    _dedup_chars += len(block)
-    return key
+    def __init__(self, cache_dir: Path):
+        self.cache_dir = cache_dir
+        self.reset()
+
+    def reset(self) -> None:
+        self.fragments: dict[str, str] = {}
+        self.ids: dict[str, str] = {}
+        self.heads: dict[str, str] = {}
+        self.pending: dict[str, str] = {}
+        self.chars = 0
+        self.pending_chars = 0
+        self._seq = 0
+        self._tick = 0
+        self._used: dict[str, int] = {}
+        self._pending_used: dict[str, int] = {}
+
+    # ---- 对外 ----
+
+    def rewrite(self, text: str) -> str:
+        if not text or len(text) < DEDUP_MIN_CHARS:
+            return text
+        output: list[str] = []
+        paragraph: list[str] = []
+
+        def flush() -> None:
+            block = "".join(paragraph)
+            paragraph.clear()
+            output.append(
+                block if len(block.strip()) < DEDUP_MIN_CHARS else self._rewrite(block)
+            )
+
+        for line in text.splitlines(keepends=True):
+            if line.strip():
+                paragraph.append(line)
+            else:
+                flush()
+                output.append(line)
+        flush()
+        return "".join(output)
+
+    # ---- 内部 ----
+
+    def _rewrite(self, block: str) -> str:
+        key = hashlib.sha256(block.encode("utf-8")).hexdigest()
+        if key in self.fragments:
+            self._touch(key)
+            return f"[重复 #{self.ids[key]}]\n"
+        if key in self.pending:
+            del self.pending[key]
+            self.pending_chars -= len(block)
+            name = self._remember(key, block)
+            return f"[片段 #{name}]\n" if name else block
+
+        extended = self._continuation(block)
+        if extended is not None:
+            return extended
+        self._keep_pending(key, block)
+        return block
+
+    def _continuation(self, block: str) -> str | None:
+        """块是上一个同首行块的延长 → 只写新增部分。"""
+        base_key = self.heads.get(self._first_line(block))
+        base = self.fragments.get(base_key) if base_key else None
+        if not base or not block.startswith(base):
+            return None
+        tail = block[len(base) :]
+        if len(tail) < DEDUP_MIN_TAIL:
+            return None
+        key = hashlib.sha256(block.encode("utf-8")).hexdigest()
+        name = self._remember(key, block)
+        if not name:
+            return None
+        self.heads[self._first_line(block)] = key
+        return f"[续写 #{name} ← #{self.ids[base_key]} +{len(tail)} 字]\n{tail}"
+
+    def _remember(self, key: str, block: str) -> str | None:
+        """写盘并登记片段（正文不再回写日志，第一次出现时已经完整写过）。"""
+        if key in self.ids:
+            return self.ids[key]
+        while (
+            len(self.fragments) >= DEDUP_MAX_FRAGMENTS
+            or self.chars + len(block) > DEDUP_MAX_CHARS
+        ):
+            if not self._evict():
+                return None
+        self._seq += 1
+        name = f"f{self._seq}"
+        try:
+            self.cache_dir.mkdir(parents=True, exist_ok=True)
+            (self.cache_dir / f"{name}.txt").write_text(block, encoding="utf-8")
+        except OSError as exc:
+            log.warning(f"保存 LLM 日志片段失败：{exc}")
+            return None
+        self.fragments[key] = block
+        self.ids[key] = name
+        self.chars += len(block)
+        self.heads[self._first_line(block)] = key
+        self._used[key] = self._next_tick()
+        return name
+
+    def _keep_pending(self, key: str, block: str) -> None:
+        self.pending[key] = block
+        self.pending_chars += len(block)
+        self._pending_used[key] = self._next_tick()
+        while (
+            len(self.pending) > DEDUP_MAX_PENDING
+            or self.pending_chars > DEDUP_MAX_PENDING_CHARS
+        ):
+            oldest = min(self.pending, key=lambda item: self._pending_used[item])
+            self.pending_chars -= len(self.pending.pop(oldest))
+            self._pending_used.pop(oldest, None)
+
+    def _evict(self) -> bool:
+        if not self.fragments:
+            return False
+        oldest = min(self.fragments, key=lambda item: self._used.get(item, 0))
+        self.chars -= len(self.fragments.pop(oldest))
+        self.ids.pop(oldest, None)
+        self._used.pop(oldest, None)
+        for head, key in list(self.heads.items()):
+            if key == oldest:
+                self.heads.pop(head, None)
+        return True
+
+    def _touch(self, key: str) -> None:
+        self._used[key] = self._next_tick()
+
+    def _next_tick(self) -> int:
+        self._tick += 1
+        return self._tick
+
+    @staticmethod
+    def _first_line(block: str) -> str:
+        return block.split("\n", 1)[0]
 
 
 def _dedupe_repeated_blocks(text: str) -> str:
-    """把重复长段落替换为可在本次日志文件组中查找的片段引用。"""
-    if not text or len(text) < DEDUP_MIN_CHARS:
+    """把重复长块换成片段引用；没有可用片段目录时原样返回。"""
+    if _dedup is None:
         return text
-    cache_dir = _fragment_cache_dir()
-    if cache_dir is None:
-        return text
-
-    output: list[str] = []
-    paragraph: list[str] = []
-
-    def flush_paragraph() -> None:
-        block = "".join(paragraph)
-        paragraph.clear()
-        if len(block.strip()) < DEDUP_MIN_CHARS:
-            output.append(block)
-            return
-
-        digest = hashlib.sha256(block.encode("utf-8")).hexdigest()
-        key = digest
-        suffix = 1
-        while key in _dedup_fragments and _dedup_fragments[key] != block:
-            key = f"{digest}-{suffix}"
-            suffix += 1
-        if key in _dedup_fragments:
-            output.append(
-                f"[重复片段引用: sha256:{key}，原文见 {cache_dir.name}/{key}.txt]\n"
-            )
-            return
-
-        stored_id = _store_fragment(digest, block)
-        if stored_id is None:
-            output.append(block)
-            return
-        output.append(f"[片段定义: sha256:{stored_id}]\n")
-        output.append(block)
-
-    for line in text.splitlines(keepends=True):
-        if line.strip():
-            paragraph.append(line)
-        else:
-            flush_paragraph()
-            output.append(line)
-    flush_paragraph()
-    return "".join(output)
+    return _dedup.rewrite(text)
 
 
 def _render_part(part: LLMContent) -> str:

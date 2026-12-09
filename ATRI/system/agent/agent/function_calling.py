@@ -1,3 +1,4 @@
+import datetime
 from pathlib import Path
 from typing import ClassVar
 
@@ -133,6 +134,13 @@ class EnableCheck(BaseModel):
     available: bool = True
     reason: str = ""
     """不可用原因，供 UI 灰显 tooltip 与排障使用"""
+
+
+def _embedding_optional() -> EnableCheck:
+    """没有向量模型也能用，只是退化成关键词检索。"""
+    if not llm_manager.has_slot("embedding"):
+        return EnableCheck(reason="未配置向量模型，使用关键词检索")
+    return EnableCheck()
 
 
 class FunctionCalling:
@@ -847,7 +855,9 @@ def register_function_calling():
         function_name = "md_read"
         aliases = ("read_md_message",)
         scope = FunctionScope.CHAT
-        description = "读回你自己发过的 Markdown 卡片，参数用历史里 [md:文件名] 的文件名"
+        description = (
+            "读回你自己发过的 Markdown 卡片，参数用历史里 [md:文件名] 的文件名"
+        )
         args: ClassVar = [
             FunctionCallingArg(
                 name="file", _type="str", description="文件名，如 1794506150.27.md"
@@ -1563,12 +1573,7 @@ def register_function_calling():
             ),
         ]
 
-        @classmethod
-        def can_enable(cls) -> EnableCheck:
-            if not llm_manager.has_slot("embedding"):
-                # 无向量时走关键词检索，仍可用，只是精度有限。
-                return EnableCheck(reason="未配置向量模型，使用关键词检索")
-            return EnableCheck()
+        can_enable = staticmethod(_embedding_optional)
 
         @staticmethod
         async def call(data: FunctionCallingData):
@@ -1682,12 +1687,7 @@ def register_function_calling():
             ),
         ]
 
-        @classmethod
-        def can_enable(cls) -> EnableCheck:
-            if not llm_manager.has_slot("embedding"):
-                # 无向量时走关键词检索，仍可用，只是精度有限。
-                return EnableCheck(reason="未配置向量模型，使用关键词检索")
-            return EnableCheck()
+        can_enable = staticmethod(_embedding_optional)
 
         @staticmethod
         async def call(data: FunctionCallingData):
@@ -1722,12 +1722,7 @@ def register_function_calling():
             ),
         ]
 
-        @classmethod
-        def can_enable(cls) -> EnableCheck:
-            if not llm_manager.has_slot("embedding"):
-                # 无向量时走关键词检索，仍可用，只是精度有限。
-                return EnableCheck(reason="未配置向量模型，使用关键词检索")
-            return EnableCheck()
+        can_enable = staticmethod(_embedding_optional)
 
         @staticmethod
         async def call(data: FunctionCallingData):
@@ -1854,11 +1849,11 @@ def register_function_calling():
         returns_data = True
         parallel_safe = False
         description = (
-            "查看或填入你今天的日程。\n"
-            "action=show：读今天的完整安排（固定作息 + 已填入的活动）。\n"
+            "查看、填入或清空某一天的日程。默认今天，也可以用 date 安排几天后的日子。\n"
+            "action=show：读那天的完整安排（固定作息 + 已填入的活动）。\n"
             "action=fill：按 hint 用日程模型填入活动，会自动补「前往/回到」；"
             "新填入会覆盖旧填入，但不会覆盖睡觉、吃饭等固定作息。\n"
-            "action=clear：只清空今天填入的活动，保留固定作息。"
+            "action=clear：只清空那天填入的活动，保留固定作息。"
         )
         args: ClassVar[list[FunctionCallingArg]] = [
             FunctionCallingArg(
@@ -1869,7 +1864,9 @@ def register_function_calling():
             FunctionCallingArg(
                 name="date",
                 _type="str",
-                description="(可选)日期 YYYY-MM-DD，默认今天（06:00 前算前一天）",
+                description=(
+                    "(可选) 要操作的日期：YYYY-MM-DD 或 今天/明天/后天/大后天，默认今天"
+                ),
             ),
             FunctionCallingArg(
                 name="start",
@@ -1884,7 +1881,7 @@ def register_function_calling():
             FunctionCallingArg(
                 name="hint",
                 _type="str",
-                description="(fill) 你想怎么安排今天，例如「下午想去海边，晚饭前回家」",
+                description="(fill) 你想怎么安排那天，例如「下午想去海边，晚饭前回家」",
             ),
             FunctionCallingArg(
                 name="truncate_after",
@@ -1896,24 +1893,29 @@ def register_function_calling():
         @staticmethod
         async def call(data: FunctionCallingData):
             from .life import get_life_system
+            from .life.model import format_time, get_now_date, parse_date
 
             life = get_life_system()
             action = str(data.data.get("action") or "show").strip().lower()
-            date = str(data.data.get("date") or "").strip() or None
+            try:
+                target = parse_date(str(data.data.get("date") or "").strip())
+            except ValueError as exc:
+                return str(exc)
+            label = "今天" if target == get_now_date() else target
             if action == "show":
-                entries = life.plan(date)
+                entries = life.plan(target)
                 if not entries:
-                    return "今天还没有安排。"
+                    return f"{label}还没有安排。"
                 from .life import describe_entries
 
                 return describe_entries(entries)
 
             if action == "clear":
-                removed = life.clear(date)
+                removed = life.clear(target)
                 return (
-                    "已清空今天填入的活动，固定作息保留。"
+                    f"已清空{label}填入的活动，固定作息保留。"
                     if removed
-                    else "今天本来就没有填入的活动。"
+                    else f"{label}本来就没有填入的活动。"
                 )
 
             if action != "fill":
@@ -1929,41 +1931,60 @@ def register_function_calling():
 
             if not llm_manager.has_slot("schedule"):
                 return "未配置日程模型，无法填入日程"
-            from .life.model import format_time, get_now_date
 
             moment = now()
-            plan_date = date or get_now_date(moment)
+            plan_date = target
             is_today = plan_date == get_now_date(moment)
             current_time = format_time(moment.hour * 60 + moment.minute)
             routine = life.routine()
             state = life.location(plan_date)
-            current = life.schedule_summary(plan_date)
+            current = life.schedule_summary(plan_date, limit=2000)
             home = life.home_summary()
-            time_context = (
-                f"计划日期：{plan_date}；当前时间：{current_time}。"
-                "只安排当前时间之后尚未结束的活动；正在进行的活动从当前时间开始，"
-                "不要输出已经结束的安排。\n"
-                if is_today
-                else f"计划日期：{plan_date}；请按当天完整时段安排。\n"
-            )
+            weekday = "一二三四五六日"[
+                datetime.datetime.strptime(plan_date, "%Y-%m-%d").weekday()
+            ]
+            ahead = (
+                datetime.datetime.strptime(plan_date, "%Y-%m-%d").date() - moment.date()
+            ).days
+            when = {1: "明天", 2: "后天"}.get(ahead, f"{ahead} 天后")
+            if is_today:
+                time_context = (
+                    f"计划日期：{plan_date}；当前时间：{current_time}。"
+                    "只安排当前时间之后尚未结束的活动；正在进行的活动从当前时间开始，"
+                    "不要输出已经结束的安排。\n"
+                )
+            elif ahead > 0:
+                time_context = (
+                    f"计划日期：{plan_date}（星期{weekday}，{when}）；"
+                    "那天还没到，按整天安排，不用管现在几点。\n"
+                )
+            else:
+                time_context = (
+                    f"计划日期：{plan_date}（星期{weekday}）；"
+                    "那天已经过去，按整天补记，不用管现在几点。\n"
+                )
             prompt = (
-                "为亚托莉填入日程片段。\n"
+                f"为亚托莉往{plan_date}这一天的日程里补几条安排。只写她真正想做的那几件事，"
+                "不要排出完整的一天：固定作息已经排好了，空着的时段她自然会待着。\n"
                 + time_context
                 + f"角色：{ATRI.get_role_prompt()}\n"
-                + "固定作息（撞上会自动挪动或拆段）：\n"
+                + "固定作息（已排好，不用重复写；被填到同一时段时骨架会让位）：\n"
                 + "\n".join(
                     f"- {slot.start.strftime('%H:%M')}-{slot.end.strftime('%H:%M')} "
                     f"{slot.place}：{slot.activity}"
                     for slot in routine.slots
                 )
                 + "\n"
-                + f"现在的位置：{state.describe()}\n"
+                + (f"现在的位置：{state.describe()}\n" if is_today else "")
                 + f"现有安排：\n{current or '无'}\n"
                 + f"家的位置与周边：{home or '无'}\n"
-                + f"她的想法：{hint}\n"
-                + '只输出 JSON：{"entries": [...]}。每条包含 start、end、kind（stay/travel）、'
-                + "activity；stay 用 place，travel 用 from/to。"
-                + "地点变化必须写 travel；出门了必须安排回家。最多 12 条，每条活动不超过 60 字。"
+                + f"她这次的想法：{hint}\n"
+                + '只输出 JSON：{"entries": [...]}，想安排几件就写几条，不用凑数、也不用压缩。\n'
+                + "- start / end 只写 HH:MM（如 09:00、16:30），不要带日期；当天结束写 24:00。\n"
+                + "- 待在某地写 kind=stay 加 place；换地点单独写一条 kind=travel 加 from/to，"
+                + "出门后一定要有回家那条。\n"
+                + "- 不必首尾相接，也不必覆盖全天；每条 activity 不超过 60 字。\n"
+                + "- 不要复述固定作息里的睡觉、起床、三餐，除非她这次真要改这几段。"
             )
             try:
                 response = await llm_manager.call_agent(
@@ -1975,23 +1996,25 @@ def register_function_calling():
                 return "日程模型没有给出可用的安排，已保留原日程"
 
             entries, issues = life.parse_entries(payload)
-            if issues:
-                return "日程格式有问题：" + "；".join(issues)
+            if not entries:
+                return "日程格式有问题：" + ("；".join(issues) or "没有解析出条目")
             result = life.fill_schedule(
                 entries,
-                date=date,
+                date=plan_date,
                 start=str(data.data.get("start") or ""),
                 end=str(data.data.get("end") or ""),
                 truncate_after=_as_bool(data.data.get("truncate_after")),
             )
             if not result.ok:
                 return f"日程没有更新：{result.message}"
-            if not life.outfit(date).day and not life.outfit(date).night:
+            if not life.outfit(plan_date).day and not life.outfit(plan_date).night:
                 await life.generate_outfit(
-                    date=date,
+                    date=plan_date,
                     activities=result.message,
-                    place=life.location(date).place,
+                    place=life.location(plan_date).place,
                 )
+            if issues:
+                return result.message + "\n- 跳过：" + "；".join(issues)
             return result.message
 
     FunctionCallingManager.register(PlanFunctionCalling)

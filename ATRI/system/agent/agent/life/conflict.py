@@ -5,6 +5,7 @@ from .model import (
     DAY_START_MIN,
     EntryKind,
     ScheduleEntry,
+    entry_span,
     format_time,
     parse_time,
 )
@@ -43,10 +44,19 @@ def _hit(slots: list[ScheduleEntry], start: int, end: int, skip: int = -1) -> in
     return -1
 
 
-def _fits(slots: list[ScheduleEntry], start: int, duration: int, skip: int) -> bool:
+def _fits(
+    slots: list[ScheduleEntry],
+    start: int,
+    duration: int,
+    skip: int,
+    placed: list[ScheduleEntry],
+) -> bool:
     if start < DAY_START_MIN or start + duration > DAY_END_MIN:
         return False
-    return _hit(slots, start, start + duration, skip) == -1
+    if _hit(slots, start, start + duration, skip) != -1:
+        return False
+    # 已经摆好的填入条目也算占用：骨架挪过去不能压到它们。
+    return _hit(placed, start, start + duration) == -1
 
 
 def _shift(
@@ -54,12 +64,13 @@ def _shift(
     index: int,
     blocker: ScheduleEntry,
     frozen: set[int],
+    placed: list[ScheduleEntry],
 ) -> list[ScheduleEntry] | None:
     """把 slots[index] 挪开以避开 blocker；挪不动或会撞上别人就返回 None。
 
     只挪这一条，不连锁推挤别的骨架——否则一次推迟能把整张作息表拖偏。
     """
-    if index in frozen:
+    if id(slots[index]) in frozen:
         return None
     slot = slots[index]
     duration = slot.duration
@@ -68,7 +79,7 @@ def _shift(
     for start in (blocker.start_min - duration, blocker.end_min):
         if start == slot.start_min or abs(start - slot.start_min) > SHIFT_LIMIT_MIN:
             continue
-        if not _fits(slots, start, duration, index):
+        if not _fits(slots, start, duration, index, placed):
             continue
         moved = list(slots)
         moved[index] = _clone(slot, start=start, end=start + duration)
@@ -91,16 +102,22 @@ def _split(entry: ScheduleEntry, slot: ScheduleEntry) -> list[ScheduleEntry]:
     return parts
 
 
-def _verify(slots: list[ScheduleEntry], placed: list[ScheduleEntry]) -> list[str]:
-    problems: list[str] = []
-    for _, slot in enumerate(slots):
-        for other in placed:
-            if slot.overlaps(other.start_min, other.end_min):
-                problems.append(
-                    f"{format_time(slot.start)}-{format_time(slot.end)}「{slot.activity}」"
-                    f"与 {format_time(other.start)}-{format_time(other.end)} 重叠"
-                )
-    return problems
+def _sweep(
+    slots: list[ScheduleEntry],
+    placed: list[ScheduleEntry],
+    skipped: list[str],
+) -> list[ScheduleEntry]:
+    """兜底：任何与骨架或彼此重叠的条目一律丢掉，保证落盘的东西不互相压。"""
+    kept: list[ScheduleEntry] = []
+    for entry in sorted(placed, key=lambda item: (item.start_min, -item.duration)):
+        if _hit(slots, entry.start_min, entry.end_min) != -1:
+            skipped.append(f"{entry_span(entry)} 与固定作息重叠，已跳过")
+            continue
+        if _hit(kept, entry.start_min, entry.end_min) != -1:
+            skipped.append(f"{entry_span(entry)} 与已排好的安排重叠，已跳过")
+            continue
+        kept.append(entry)
+    return kept
 
 
 def resolve(
@@ -109,43 +126,57 @@ def resolve(
     now_min: int | None,
     frozen_extra: set[int] | None = None,
 ) -> tuple[list[ScheduleEntry], list[ScheduleEntry], list[str], list[str]]:
-    """返回 (骨架, 填入, 提示, 失败原因)。失败原因非空时前两项都为空。
+    """返回 (骨架, 成功放入的条目, 提示, 被跳过的条目原因)。
 
+    按条目处理：哪条放不进去就只跳过哪条，其余照常放进今天。
     ``frozen_extra`` 是额外不许挪动的骨架下标（例如昨天跨零点的尾巴）。
     """
     skeleton = [_clone(slot, start=slot.start_min, end=slot.end_min) for slot in slots]
     placed: list[ScheduleEntry] = []
-    warnings: list[str] = []
+    notes: list[str] = []
+    skipped: list[str] = []
     # 正在进行的骨架不许挪，只能让填入绕开它。
     frozen = {
-        index
-        for index, slot in enumerate(skeleton)
+        id(slot)
+        for slot in skeleton
         if now_min is not None and slot.start_min <= now_min < slot.end_min
-    } | set(frozen_extra or ())
+    }
+    frozen |= {
+        id(skeleton[index])
+        for index in (frozen_extra or ())
+        if 0 <= index < len(skeleton)
+    }
 
     for entry in sorted(entries, key=lambda item: item.start_min):
         if now_min is not None and entry.start_min < now_min:
-            return (
-                [],
-                [],
-                [],
-                [f"{format_time(entry.start)} 已经过去，填入不能早于现在"],
-            )
+            skipped.append(f"{entry_span(entry)} 已经过去，已跳过")
+            continue
         pending = [entry]
         steps = 0
         while pending:
             steps += 1
             if steps > MAX_STEPS:
-                return [], [], [], ["日程冲突太多，无法安排"]
+                skipped.append(f"{entry_span(pending[0])} 冲突太多，已跳过")
+                break
             part = pending.pop(0)
             hit = _hit(skeleton, part.start_min, part.end_min)
             if hit == -1:
-                placed.append(part)
+                if _hit(placed, part.start_min, part.end_min) == -1:
+                    placed.append(part)
+                else:
+                    skipped.append(f"{entry_span(part)} 与已排好的安排重叠，已跳过")
                 continue
             slot = skeleton[hit]
-            running = hit in frozen
-            if not running:
-                shifted = _shift(skeleton, hit, part, frozen)
+            # 填入把骨架整段盖住时让骨架退场，而不是把午饭挪到上午。
+            if slot.start_min >= part.start_min and slot.end_min <= part.end_min:
+                skeleton.pop(hit)
+                notes.append(
+                    f"「{slot.activity}」已被 {entry_span(part)} 覆盖，当天不再单独安排"
+                )
+                pending.insert(0, part)
+                continue
+            if id(slot) not in frozen:
+                shifted = _shift(skeleton, hit, part, frozen, placed)
                 if shifted is not None:
                     skeleton = shifted
                     pending.insert(0, part)
@@ -153,33 +184,25 @@ def resolve(
                 if part.kind is EntryKind.STAY:
                     parts = _split(part, slot)
                     if parts:
-                        warnings.append(
-                            f"{format_time(part.start)}-{format_time(part.end)} 被"
-                            f"「{slot.activity}」拆成 {len(parts)} 段"
+                        notes.append(
+                            f"{entry_span(part)} 被「{slot.activity}」拆成 {len(parts)} 段"
                         )
                         pending = parts + pending
                         continue
-            # 挪不开或正在进行：把填入推到骨架之后
             delayed = _clone(part, start=slot.end_min, end=slot.end_min + part.duration)
-            if delayed.end_min > DAY_END_MIN:
-                return (
-                    [],
-                    [],
-                    [],
-                    [
-                        f"{format_time(part.start)}-{format_time(part.end)} 撞上"
-                        f"「{slot.activity}」，往后挪会超出当天"
-                    ],
+            if delayed.end_min > DAY_END_MIN or (
+                _hit(placed, delayed.start_min, delayed.end_min) != -1
+            ):
+                skipped.append(
+                    f"{entry_span(part)} 撞上「{slot.activity}」，当天没有空位，已跳过"
                 )
-            warnings.append(
-                f"{format_time(part.start)}-{format_time(part.end)} 撞上"
-                f"「{slot.activity}」，已推迟到 {format_time(delayed.start)}"
+                break
+            notes.append(
+                f"{entry_span(part)} 撞上「{slot.activity}」，已推迟到 {format_time(delayed.start)}"
             )
             pending.insert(0, delayed)
 
-    problems = _verify(skeleton, placed)
-    if problems:
-        return [], [], [], problems
+    placed = _sweep(skeleton, placed, skipped)
     placed.sort(key=lambda item: item.start_min)
     skeleton.sort(key=lambda item: item.start_min)
-    return skeleton, placed, warnings, []
+    return skeleton, placed, notes, skipped

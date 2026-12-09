@@ -325,8 +325,8 @@ async def _(payload: FillPlanModel) -> Result[LifeSnapshot]:
         target = payload.date or get_now_date()
         life = get_life_system()
         entries, issues = life.parse_entries(payload.entries)
-        if issues:
-            return Result.fail("；".join(issues), 400)
+        if not entries:
+            return Result.fail("；".join(issues) or "没有可用的条目", 400)
         result = life.fill_schedule(
             entries,
             date=target,
@@ -336,7 +336,10 @@ async def _(payload: FillPlanModel) -> Result[LifeSnapshot]:
         )
         if not result.ok:
             return Result.fail(result.message, 400)
-        return Result.ok(_snapshot(target), result.message)
+        message = result.message
+        if issues:
+            message += "\n- 跳过：" + "；".join(issues)
+        return Result.ok(_snapshot(target), message)
     except Exception as e:
         log.error(f"{router.prefix}/fill_life_plan 调用错误:{str_traceback(e)}")
         return Result.fail(f"发生了一点错误捏 {type(e)}: {e}")

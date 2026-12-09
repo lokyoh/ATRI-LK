@@ -17,9 +17,6 @@ DAY_LAST_END_MIN = 30 * 60
 #: 固定作息允许的最大条数
 MAX_ROUTINE_SLOTS = 32
 
-#: 单次填入允许的最大条数
-MAX_FILL_ENTRIES = 12
-
 #: 单条活动文本上限
 MAX_ACTIVITY_CHARS = 60
 
@@ -74,19 +71,30 @@ def day_minutes(value: datetime.time) -> int:
     return clock_minutes(value)
 
 
+_CLOCK_RE = re.compile(r"^(?:\d{4}-\d{1,2}-\d{1,2}[ T])?(\d{1,2}):(\d{2})(?::\d{2})?$")
+
+
 def parse_time(value: Any) -> datetime.time:
-    """接受 ``time`` / ``"09:00"`` / ``"9:00"``；非法值抛 ValueError。"""
+    """接受 ``time`` / ``"09:00"`` / ``"9:00"`` / ``"2026-12-09 09:00"`` / ``"24:00"``。
+
+    ``24:00`` 归一成 ``00:00``：``end_min`` 见结束不晚于开始会往后延一天，
+    正好当作当天结束。
+    """
     if isinstance(value, datetime.time):
         return value.replace(second=0, microsecond=0)
     if isinstance(value, datetime.datetime):
         return value.time().replace(second=0, microsecond=0)
     text = str(value or "").strip()
-    match = re.match(r"^(\d{1,2}):(\d{2})$", text)
+    match = _CLOCK_RE.match(text)
     if not match:
         raise ValueError(f"时间格式应为 HH:MM，收到 {value!r}")
     hour, minute = int(match.group(1)), int(match.group(2))
-    if not (0 <= hour <= 23 and 0 <= minute <= 59):
+    if not (0 <= minute <= 59) or not (0 <= hour <= 24):
         raise ValueError(f"时间超出范围：{value!r}")
+    if hour == 24:
+        if minute:
+            raise ValueError(f"时间超出范围：{value!r}")
+        hour = 0
     return datetime.time(hour=hour, minute=minute)
 
 
@@ -96,6 +104,23 @@ def format_time(value: datetime.time | int) -> str:
         minutes = value % (24 * 60)
         return f"{minutes // 60:02d}:{minutes % 60:02d}"
     return f"{value.hour:02d}:{value.minute:02d}"
+
+
+def format_end(minutes: int) -> str:
+    """结束时间：正好到当天末写 ``24:00``，别写成 ``00:00``。"""
+    return "24:00" if minutes == DAY_END_MIN else format_time(minutes)
+
+
+def entry_span(entry: ScheduleEntry) -> str:
+    """``09:00-10:00``；跨天遗留用真实起点。"""
+    return f"{entry.shown_start}-{format_end(entry.end_min)}"
+
+
+def entry_line(entry: ScheduleEntry) -> str:
+    """``09:00-10:00 在图书馆：看书`` / ``10:00-10:20 从家前往图书馆``。"""
+    if entry.kind is EntryKind.TRAVEL:
+        return f"{entry_span(entry)} 从{entry.from_place}前往{entry.to_place}"
+    return f"{entry_span(entry)} 在{entry.place}：{entry.activity or '空闲'}"
 
 
 def _now_local() -> datetime.datetime:
@@ -112,6 +137,26 @@ def get_now_date(now: datetime.datetime | None = None) -> str:
     """当前的日历日。"""
     current = now or _now_local()
     return current.strftime("%Y-%m-%d")
+
+
+_RELATIVE_DAYS = {"今天": 0, "明天": 1, "后天": 2, "大后天": 3}
+
+
+def parse_date(value: str = "", today: str | None = None) -> str:
+    """把 ``YYYY-MM-DD`` / 今天 / 明天 / 后天 / 大后天 归一成日期串。"""
+    text = str(value or "").strip()
+    base = today or get_now_date()
+    if not text:
+        return base
+    if text in _RELATIVE_DAYS:
+        anchor = datetime.datetime.strptime(base, "%Y-%m-%d")
+        return (anchor + datetime.timedelta(days=_RELATIVE_DAYS[text])).strftime(
+            "%Y-%m-%d"
+        )
+    try:
+        return datetime.datetime.strptime(text, "%Y-%m-%d").strftime("%Y-%m-%d")
+    except ValueError as exc:
+        raise ValueError(f"日期格式应为 YYYY-MM-DD，收到 {value!r}") from exc
 
 
 def now_minutes(now: datetime.datetime | None = None) -> int:

@@ -237,16 +237,12 @@ def clear_chat_gone(chat_id: str | None = None) -> None:
     _GONE_CHATS.discard(str(chat_id))
 
 
-class OneBotChatSender(ChatSender):
+class _MatcherSender(ChatSender):
+    """由 matcher 负责发送的通道：OneBot 与 QQ 官方共用收发逻辑。"""
+
     def __init__(self, matcher: Matcher):
         super().__init__()
         self.matcher: Matcher = matcher
-
-    def can_send_record(self) -> bool:
-        return True
-
-    def can_send_image(self) -> bool:
-        return True
 
     async def send(self, message):
         await self.matcher.send(message)
@@ -258,12 +254,16 @@ class OneBotChatSender(ChatSender):
         await self.matcher.finish(message)
 
 
-class QQChatSender(ChatSender):
-    mtype = 1
+class OneBotChatSender(_MatcherSender):
+    def can_send_record(self) -> bool:
+        return True
 
-    def __init__(self, matcher: Matcher):
-        super().__init__()
-        self.matcher: Matcher = matcher
+    def can_send_image(self) -> bool:
+        return True
+
+
+class QQChatSender(_MatcherSender):
+    mtype = 1
 
     def can_send_record(self) -> bool:
         """QQ 官方群聊/C2C 支持语音，但它要先上传成文件。"""
@@ -282,15 +282,6 @@ class QQChatSender(ChatSender):
         from ATRI.message import QQMessage
 
         return QQMessage.img_msg(image)
-
-    async def send(self, message):
-        await self.matcher.send(message)
-        self.sent_count += 1
-
-    async def finish(self, message=None):
-        if message is not None:
-            self.sent_count += 1
-        await self.matcher.finish(message)
 
 
 def _plain_text(message) -> str:

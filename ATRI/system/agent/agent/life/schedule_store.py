@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import datetime
-import itertools
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -16,12 +15,13 @@ from .model import (
     DAY_START_MIN,
     HOME_PLACE,
     MAX_ACTIVITY_CHARS,
-    MAX_FILL_ENTRIES,
     DayPlan,
     EntryKind,
     LocationState,
     ScheduleEntry,
     day_minutes,
+    entry_line,
+    entry_span,
     format_time,
     get_now_date,
     now_minutes,
@@ -43,6 +43,13 @@ def _shift_date(date: str, days: int) -> str:
     return (cur + datetime.timedelta(days=days)).strftime("%Y-%m-%d")
 
 
+def _nothing_fits(skipped: list[str]) -> str:
+    """整批都没排进去时的回填文案。"""
+    if not skipped:
+        return "没有可用的日程条目"
+    return "一条都没排进去：\n" + "\n".join(f"- {item}" for item in skipped)
+
+
 @dataclass
 class FillResult:
     ok: bool
@@ -50,6 +57,8 @@ class FillResult:
     message: str = ""
     warnings: list[str] = field(default_factory=list)
     entries: list[ScheduleEntry] = field(default_factory=list)
+    skipped: list[str] = field(default_factory=list)
+    """没排进去的条目及原因；只有整批都没排进去时 ok 才是 False。"""
 
 
 class ScheduleStore:
@@ -231,35 +240,34 @@ class ScheduleStore:
         truncate_after: bool = False,
         moment=None,
     ) -> FillResult:
+        """逐条替换、逐条失败：坏的那条进 skipped，其余照常落盘。"""
         date = date or get_now_date(moment)
         now_min = now_minutes(moment) if date == get_now_date(moment) else None
-        normalized, warnings = self._validate(entries)
+        normalized, notes, skipped = self._validate(entries)
         if not normalized:
             return FillResult(
                 ok=False,
-                message="；".join(warnings) or "没有可用的日程条目",
-                warnings=warnings,
+                message=_nothing_fits(skipped),
+                warnings=list(skipped),
+                skipped=skipped,
             )
         if now_min is not None:
             future: list[ScheduleEntry] = []
             for entry in normalized:
                 if entry.end_min <= now_min:
-                    warnings.append(
-                        f"已跳过过去的安排 {format_time(entry.start)}-{format_time(entry.end)}"
-                    )
+                    skipped.append(f"已跳过过去的安排 {entry_span(entry)}")
                     continue
                 if entry.start_min < now_min:
                     entry = self._clone(entry, start=format_time(now_min))
-                    warnings.append(
-                        f"正在进行的安排已从 {format_time(now_min)} 开始计入"
-                    )
+                    notes.append(f"正在进行的安排已从 {format_time(now_min)} 开始计入")
                 future.append(entry)
             normalized = future
             if not normalized:
                 return FillResult(
                     ok=False,
                     message="没有尚未结束的安排可填入",
-                    warnings=warnings,
+                    warnings=notes + skipped,
+                    skipped=skipped,
                 )
 
         # 昨天跨零点的尾巴已经发生，不许挪动，也不落盘。
@@ -267,55 +275,67 @@ class ScheduleStore:
         base = self.routine_slots(date)
         carried_index = set(range(len(base), len(base) + len(carried)))
         # 撞上骨架时先把当天的骨架整体挪开/拆段，再落盘填入层。
-        slots, normalized, hints, problems = resolve_conflicts(
+        slots, normalized, hints, conflicts = resolve_conflicts(
             list(normalized),
             base + carried,
             now_min,
             frozen_extra=carried_index,
         )
-        if problems:
-            return FillResult(ok=False, message="；".join(problems))
-        warnings.extend(hints)
+        notes.extend(hints)
+        skipped.extend(conflicts)
+        if not normalized:
+            return FillResult(
+                ok=False,
+                message=_nothing_fits(skipped),
+                warnings=notes + skipped,
+                skipped=skipped,
+            )
         # 出门了要安排回家：骨架挪过之后要按新的骨架算空档。
-        normalized = self._ensure_return(normalized, Routine(slots=slots), warnings)
-
-        # 覆盖窗口按**最终条目**算：自动补的返程也算在被替换的范围里。
-        if start:
-            window_start = day_minutes(parse_time(start))
-        else:
-            window_start = min(entry.start_min for entry in normalized)
-        if end:
-            window_end = day_minutes(parse_time(end))
-        else:
-            window_end = max(entry.end_min for entry in normalized)
-        if window_end <= window_start:
-            window_end += 24 * 60
-
-        if start or end:
-            invalid = [
-                entry
-                for entry in normalized
-                if entry.start_min < window_start or entry.end_min > window_end
-            ]
-            if invalid:
-                detail = "、".join(
-                    f"{format_time(entry.start)}-{format_time(entry.end)}"
-                    for entry in invalid
-                )
-                return FillResult(
-                    ok=False,
-                    message=(
-                        "这些条目超出了指定范围 "
-                        f"{format_time(window_start)}-{format_time(window_end)}：{detail}"
-                    ),
-                )
+        normalized = self._ensure_return(normalized, Routine(slots=slots), notes)
 
         plan = self.load(date)
-        kept = self._subtract(list(plan.entries), window_start, window_end)
-        # 只有显式 truncate_after 才清掉窗口之后的旧条目。
-        if truncate_after:
-            kept = [entry for entry in kept if entry.end_min <= window_end]
+        if start or end or truncate_after:
+            # 显式给了窗口：按窗口整段替换（WebUI 的「改写这段时间」）。
+            if start:
+                window_start = day_minutes(parse_time(start))
+            else:
+                window_start = min(entry.start_min for entry in normalized)
+            if end:
+                window_end = day_minutes(parse_time(end))
+            else:
+                window_end = max(entry.end_min for entry in normalized)
+            if window_end <= window_start:
+                window_end += 24 * 60
+
+            if start or end:
+                in_range: list[ScheduleEntry] = []
+                for entry in normalized:
+                    if entry.start_min < window_start or entry.end_min > window_end:
+                        skipped.append(
+                            f"{entry_span(entry)} 超出指定范围 "
+                            f"{format_time(window_start)}-{format_time(window_end)}，已跳过"
+                        )
+                        continue
+                    in_range.append(entry)
+                normalized = in_range
+                if not normalized:
+                    return FillResult(
+                        ok=False,
+                        message=_nothing_fits(skipped),
+                        warnings=notes + skipped,
+                        skipped=skipped,
+                    )
+
+            kept = self._subtract(list(plan.entries), window_start, window_end)
+            if truncate_after:
+                kept = [entry for entry in kept if entry.end_min <= window_end]
+        else:
+            # 分条填入：只挖掉每条自己占的那一段，中间的旧安排原样留着。
+            kept = list(plan.entries)
+            for entry in normalized:
+                kept = self._subtract(kept, entry.start_min, entry.end_min)
         plan.entries = sorted(kept + normalized, key=lambda entry: entry.start_min)
+
         # 填入时把当天的骨架一并定型：之后改 routine.md 不会让已排好的日子错位。
         plan.routine = [x for x in slots if x.note != CARRIED_NOTE]
         self.save(plan)
@@ -324,13 +344,11 @@ class ScheduleStore:
         return FillResult(
             ok=True,
             plan=plan,
-            message=self._describe_changes(normalized, warnings),
-            warnings=warnings,
+            message=self._describe_changes(normalized, notes, skipped),
+            warnings=notes + skipped,
             entries=normalized,
+            skipped=skipped,
         )
-
-    def _parse_time(self, value: str):
-        return parse_time(value)
 
     def _sync_cross_day(self, date: str, entries: list[ScheduleEntry]) -> None:
         """把跨零点的条目同步到次日：先撤回旧的副本，再按当前内容重写。"""
@@ -397,48 +415,44 @@ class ScheduleStore:
 
     def _validate(
         self, entries: list[ScheduleEntry]
-    ) -> tuple[list[ScheduleEntry], list[str]]:
-        warnings: list[str] = []
-        if len(entries) > MAX_FILL_ENTRIES:
-            return [], [f"一次最多填入 {MAX_FILL_ENTRIES} 条，收到 {len(entries)} 条"]
+    ) -> tuple[list[ScheduleEntry], list[str], list[str]]:
+        """逐条体检：返回 (可用条目, 提示, 被跳过条目及原因)。"""
+        notes: list[str] = []
+        skipped: list[str] = []
+        if not entries:
+            return [], [], ["没有可用的日程条目"]
 
         cleaned: list[ScheduleEntry] = []
         for entry in sorted(entries, key=lambda item: item.start_min):
             if entry.activity and len(entry.activity) > MAX_ACTIVITY_CHARS:
                 entry.activity = entry.activity[:MAX_ACTIVITY_CHARS]
-                warnings.append(
+                notes.append(
                     f"活动「{entry.activity}」已截断到 {MAX_ACTIVITY_CHARS} 字"
                 )
             if entry.start_min < DAY_START_MIN or entry.end_min > DAY_LAST_END_MIN:
-                return [], [
-                    f"{format_time(entry.start)}-{format_time(entry.end)} "
-                    f"超出可填范围 {format_time(DAY_START_MIN)}-{format_time(DAY_LAST_END_MIN)}"
-                ]
+                skipped.append(
+                    f"{entry_span(entry)} 超出可填范围（00:00 - 次日 "
+                    f"{format_time(DAY_LAST_END_MIN)}），已跳过"
+                )
+                continue
             if entry.end_min <= entry.start_min:
-                return [], [
-                    f"{format_time(entry.start)}-{format_time(entry.end)} 的结束时间必须晚于开始"
-                ]
+                skipped.append(f"{entry_span(entry)} 的结束时间必须晚于开始，已跳过")
+                continue
             if entry.kind is EntryKind.TRAVEL:
                 if not entry.from_place or not entry.to_place:
-                    return [], ["travel 必须提供 from / to（从哪到哪）"]
+                    skipped.append(f"{entry_span(entry)} travel 缺少 from/to，已跳过")
+                    continue
                 entry.place = ""
             elif not entry.place:
                 entry.place = HOME_PLACE
             entry.source = "fill"
             cleaned.append(entry)
 
-        for left, right in itertools.pairwise(cleaned):
-            if right.start_min < left.end_min:
-                return [], [
-                    f"{format_time(left.start)}-{format_time(left.end)} 与 "
-                    f"{format_time(right.start)}-{format_time(right.end)} 重叠"
-                ]
-
-        cleaned = self._ensure_travel(cleaned, warnings)
-        return cleaned, warnings
+        cleaned = self._ensure_travel(cleaned, notes)
+        return cleaned, notes, skipped
 
     def _ensure_travel(
-        self, entries: list[ScheduleEntry], warnings: list[str]
+        self, entries: list[ScheduleEntry], notes: list[str]
     ) -> list[ScheduleEntry]:
         """相邻 stay 换地点却没有 travel → 在空档里补一段。"""
         result: list[ScheduleEntry] = []
@@ -454,7 +468,7 @@ class ScheduleStore:
                 ):
                     gap = entry.start_min - previous.end_min
                     if gap < TRAVEL_MIN_MINUTES:
-                        warnings.append(
+                        notes.append(
                             f"{previous.place}→{entry.place} 没有时间插入路程，已直接切换"
                         )
                     else:
@@ -470,7 +484,7 @@ class ScheduleStore:
                             note="auto",
                         )
                         result.append(travel)
-                        warnings.append(
+                        notes.append(
                             f"地点从{previous.place}换到{entry.place}，已补 {minutes} 分钟路程"
                         )
                         entry.start = parse_time(format_time(travel.end_min))
@@ -481,7 +495,7 @@ class ScheduleStore:
         self,
         entries: list[ScheduleEntry],
         routine: Routine,
-        warnings: list[str],
+        notes: list[str],
     ) -> list[ScheduleEntry]:
         """出门了就要有回到家的安排；有空档时自动补一段返程。"""
         if not entries:
@@ -506,7 +520,7 @@ class ScheduleStore:
         )
         gap = next_home - last_end
         if gap < TRAVEL_MIN_MINUTES:
-            warnings.append(f"从{from_place}离开后没有时间回家，已直接结束")
+            notes.append(f"从{from_place}离开后没有时间回家，已直接结束")
             return entries
         minutes = min(TRAVEL_DEFAULT_MINUTES, gap, TRAVEL_MAX_MINUTES)
         entries.append(
@@ -521,25 +535,19 @@ class ScheduleStore:
                 note="auto",
             )
         )
-        warnings.append(f"从{from_place}离开后没有返程，已补 {minutes} 分钟回家")
+        notes.append(f"从{from_place}离开后没有返程，已补 {minutes} 分钟回家")
         return entries
 
     def _describe_changes(
-        self, entries: list[ScheduleEntry], warnings: list[str]
+        self, entries: list[ScheduleEntry], notes: list[str], skipped: list[str]
     ) -> str:
+        """回填文案：排进去的、注意事项、没排进去的分开列，坏一条不影响其余。"""
         lines = ["日程已更新："]
-        for entry in entries:
-            if entry.kind is EntryKind.TRAVEL:
-                lines.append(
-                    f"- {entry.shown_start}-{format_time(entry.end)} "
-                    f"从{entry.from_place}前往{entry.to_place}"
-                )
-            else:
-                lines.append(
-                    f"- {entry.shown_start}-{format_time(entry.end)} "
-                    f"在{entry.place}：{entry.activity or '（无描述）'}"
-                )
-        lines.extend(f"- 注意：{item}" for item in warnings)
+        lines.extend(f"- {entry_line(entry)}" for entry in entries)
+        lines.extend(f"- 注意：{item}" for item in notes)
+        if skipped:
+            lines.append(f"没排进去 {len(skipped)} 条：")
+            lines.extend(f"- {item}" for item in skipped)
         return "\n".join(lines)
 
     # ---- 位置 ----
@@ -654,7 +662,7 @@ class ScheduleStore:
 
 
 def describe_day(entries: list[ScheduleEntry], limit: int = 800) -> str:
-    """紧凑日程文本；超预算保留当前之后的前 3 段。
+    """紧凑日程文本；超预算就截断并提示用 show。
 
     只有确实还有条目没输出时才追加「用 plan(action="show")」提示，
     避免刚好卡在预算边界时给出误导性的省略号。
@@ -663,13 +671,7 @@ def describe_day(entries: list[ScheduleEntry], limit: int = 800) -> str:
     used = 0
     truncated = False
     for index, entry in enumerate(entries):
-        if entry.kind is EntryKind.TRAVEL:
-            text = f"{entry.shown_start}-{format_time(entry.end)} 前往{entry.to_place}"
-        else:
-            text = (
-                f"{entry.shown_start}-{format_time(entry.end)} "
-                f"{entry.place}：{entry.activity or '空闲'}"
-            )
+        text = entry_line(entry)
         if used + len(text) + 1 > limit and lines:
             truncated = index < len(entries)
             break

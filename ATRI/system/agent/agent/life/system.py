@@ -11,11 +11,10 @@ from ...config import config
 from ...service import plugin
 from .home import HomeStore
 from .model import (
-    EntryKind,
     LocationState,
     OutfitPlan,
     ScheduleEntry,
-    format_time,
+    entry_line,
     get_now_date,
 )
 from .outfit import OutfitStore
@@ -211,16 +210,4 @@ def extract_json(text: str) -> dict:
 
 
 def describe_entries(entries: list[ScheduleEntry]) -> str:
-    lines = []
-    for entry in entries:
-        if entry.kind is EntryKind.TRAVEL:
-            lines.append(
-                f"{entry.shown_start}-{format_time(entry.end)} "
-                f"从{entry.from_place}前往{entry.to_place}"
-            )
-        else:
-            lines.append(
-                f"{entry.shown_start}-{format_time(entry.end)} "
-                f"在{entry.place}：{entry.activity or '空闲'}"
-            )
-    return "\n".join(lines)
+    return "\n".join(entry_line(entry) for entry in entries)

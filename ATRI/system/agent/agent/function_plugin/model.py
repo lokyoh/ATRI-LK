@@ -9,6 +9,21 @@ MAX_PLUGIN_NAME_LENGTH = 64
 INVALID_PLUGIN_NAME_CHARS = '\\/:*?"<>|'
 
 
+def resolve_function_name(item: Any) -> str:
+    """功能名归一：插件可以登记类或字符串，旧名在这里换成规范名。"""
+    name = (
+        item
+        if isinstance(item, str)
+        else str(getattr(item, "function_name", "") or type(item).__name__)
+    )
+    try:
+        from ..function_calling import FunctionCallingManager
+
+        return FunctionCallingManager.resolve_name(name)
+    except Exception:
+        return name
+
+
 class PluginSkill(BaseModel):
     """插件自带的技能正文（内联在声明里，注册时注入内存，不落盘）。"""
 
@@ -85,7 +100,9 @@ class FunctionPlugin(BaseModel):
 
     @property
     def all_functions(self) -> list[str]:
-        return [self._func_name(f) for f in [*self.functions, *self.rare_functions]]
+        return [
+            resolve_function_name(f) for f in [*self.functions, *self.rare_functions]
+        ]
 
     @property
     def skill_names(self) -> list[str]:
@@ -162,20 +179,6 @@ class FunctionPlugin(BaseModel):
             f for f in [*self.functions, *self.rare_functions] if not isinstance(f, str)
         ]
 
-    @staticmethod
-    def _func_name(item: Any) -> str:
-        if isinstance(item, str):
-            name = item
-        else:
-            name = str(getattr(item, "function_name", "") or type(item).__name__)
-        # 旧名在注册/展示时归一，配置与 UI 都只看到规范名。
-        try:
-            from ..function_calling import FunctionCallingManager
-
-            return FunctionCallingManager.resolve_name(name)
-        except Exception:
-            return name
-
     def normalized(self) -> "FunctionPlugin":
         """纯名字视图：自带内容解析成名字，便于持久展示与归属查询。
 
@@ -187,12 +190,12 @@ class FunctionPlugin(BaseModel):
             s.model_copy(deep=True) for s in self.bundled_skill_objects
         ]
         clone.bundled_function_names = [
-            self._func_name(f) for f in self.bundled_functions
+            resolve_function_name(f) for f in self.bundled_functions
         ]
         clone.skills = list(self.skill_names)
         clone.skill_files = []
-        clone.functions = [self._func_name(f) for f in self.functions]
-        clone.rare_functions = [self._func_name(f) for f in self.rare_functions]
+        clone.functions = [resolve_function_name(f) for f in self.functions]
+        clone.rare_functions = [resolve_function_name(f) for f in self.rare_functions]
         return clone
 
 

@@ -1,7 +1,7 @@
 from ATRI.log import log
 
 from ...config import config
-from .model import FunctionPlugin, validate_plugin_name
+from .model import FunctionPlugin, resolve_function_name, validate_plugin_name
 
 
 class FunctionPluginManager:
@@ -22,8 +22,8 @@ class FunctionPluginManager:
             raise ValueError(error)
         bundled_functions = plugin.bundled_functions
         bundled_skills = plugin.bundled_skill_objects
-        common = {self._name_of(f) for f in plugin.functions}
-        rare = {self._name_of(f) for f in plugin.rare_functions}
+        common = {resolve_function_name(f) for f in plugin.functions}
+        rare = {resolve_function_name(f) for f in plugin.rare_functions}
         overlap = common & rare
         if overlap:
             raise ValueError(
@@ -50,7 +50,7 @@ class FunctionPluginManager:
                 written_skills.append(item.name)
             for cls in bundled_functions:
                 FunctionCallingManager.register(cls)
-                registered_functions.append(self._name_of(cls))
+                registered_functions.append(resolve_function_name(cls))
             stored = plugin.normalized()
             stored.enabled = self.is_manually_enabled(plugin.name)
             self._plugins[plugin.name] = stored
@@ -162,19 +162,6 @@ class FunctionPluginManager:
             return
         for skill in plugin.bundled_skills:
             skill_manager.drop_virtual(skill.name)
-
-    @staticmethod
-    def _name_of(item) -> str:
-        if isinstance(item, str):
-            name = item
-        else:
-            name = str(getattr(item, "function_name", "") or type(item).__name__)
-        try:
-            from ..function_calling import FunctionCallingManager
-
-            return FunctionCallingManager.resolve_name(name)
-        except Exception:
-            return name
 
     def _reject_claimed_members(self, plugin: FunctionPlugin, func_names: set[str]):
         """成员已属于其它插件时拒绝注册（同插件重复注册视为覆盖）。"""

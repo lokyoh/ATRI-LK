@@ -533,11 +533,6 @@ def build_agent_context(
     return args, synthetic, history_list, fallback, chat_msg
 
 
-def _build_initiative_context(chat_id: str, bot, opening: Opening):
-    """主动开口用的上下文：虚拟消息是「她想起了这件事」。"""
-    return build_agent_context(chat_id, bot, opening.text)
-
-
 def has_dialog_model() -> bool:
     """思考使用点是否有可用模型。
 

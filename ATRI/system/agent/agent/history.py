@@ -22,6 +22,11 @@ from .database import img_table
 from .util import get_name
 
 
+def _today() -> str:
+    """按仓库时区的当天日期，聊天与服务消息的存档都按它分文件。"""
+    return now().strftime("%Y-%m-%d")
+
+
 class ImageHistory:
     def __init__(self):
         self.images: dict[str, list[str]] = {}
@@ -620,12 +625,8 @@ class NoticeLogger:
 
         self.path = plugin.get_path() / "notice"
 
-    @staticmethod
-    def get_today_date():
-        return now().strftime("%Y-%m-%d")
-
     def _file(self, chat_id):
-        return self.path / str(chat_id) / f"{self.get_today_date()}.json"
+        return self.path / str(chat_id) / f"{_today()}.json"
 
     def _load_today(self, chat_id) -> NoticeModel:
         file_path = self._file(chat_id)
@@ -665,7 +666,7 @@ class NoticeLogger:
             return []
         model = self._load_today(chat_id)
         recent = [
-            f"{self.get_today_date()} {node.time} "
+            f"{_today()} {node.time} "
             f"{f'[{node.service}] ' if node.service else ''}{node.message}"
             for node in model.notices[-limit:]
         ]
@@ -680,12 +681,8 @@ class HistoryLogger:
         if not self.path.exists():
             self.path.mkdir(parents=True, exist_ok=True)
 
-    @staticmethod
-    def get_today_date():
-        return now().strftime("%Y-%m-%d")
-
     def add_history(self, user_id, chat_id, history: History | str):
-        file_path = self.path / str(chat_id) / f"{self.get_today_date()}.json"
+        file_path = self.path / str(chat_id) / f"{_today()}.json"
         if not file_path.parent.exists():
             file_path.parent.mkdir(parents=True, exist_ok=True)
         if not os.path.exists(file_path):
@@ -716,7 +713,7 @@ class HistoryLogger:
 
     def get_history(self, chat_id, date: str | None = None):
         if date is None:
-            date = self.get_today_date()
+            date = _today()
         file_path = self.path / str(chat_id) / f"{date}.json"
         if not os.path.exists(file_path):
             return None

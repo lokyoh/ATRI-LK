@@ -1,0 +1,81 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - dev
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Poetry
+        run: pipx install poetry==2.1.3
+
+      - name: Cache Poetry
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pypoetry
+          key: poetry-${{ runner.os }}-${{ hashFiles('poetry.lock') }}
+          restore-keys: |
+            poetry-${{ runner.os }}-
+
+      - name: Install dependencies
+        run: poetry install --no-root
+
+      # ruff / pytest 都不在 Poetry 依赖里，装进同一个虚拟环境
+      - name: Install lint and test tools
+        run: poetry run pip install ruff==0.12.7 pytest pytest-asyncio nonebug pytest-timeout
+
+      # 首启会走交互式向导，CI 里必须先落一份配置
+      - name: Generate config.yml
+        run: |
+          poetry run python - <<'PY'
+          from pathlib import Path
+
+          template = Path("res/default_config.yml").read_text(encoding="utf-8")
+          values = {
+              "{host}": "127.0.0.1",
+              "{port}": "20000",
+              "{superusers}": "['2000000002']",
+              "{proxy}": "",
+              "{timezone}": "Asia/Shanghai",
+              "{browser}": "chromium",
+              "{download_host}": "",
+              "{proxy_host}": "",
+              "{browser_channel}": "",
+              "{username}": "ci",
+              "{password}": "ci-password",
+              "{secret}": "0123456789abcdef0123456789abcdef",
+          }
+          for key, value in values.items():
+              template = template.replace(key, value)
+          Path("config.yml").write_text(template, encoding="utf-8")
+          PY
+
+      - name: Check formatting
+        run: poetry run ruff format --check .
+
+      - name: Lint
+        run: poetry run ruff check .
+
+      - name: Test
+        run: poetry run pytest -x -q --timeout=600 tests/core tests/webapi

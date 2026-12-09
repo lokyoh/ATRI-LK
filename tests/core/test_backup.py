@@ -125,10 +125,45 @@ async def test_include_db_false_leaves_databases_out(tmp_path):
 
 
 async def test_missing_directory_is_skipped(tmp_path):
+    from ATRI.system.backup.manager import MANIFEST_NAME
+
     zip_path = await _backup(tmp_path, directories=["no-such-dir"])
 
     assert zip_path.is_file()
-    assert _names(zip_path) == set()
+    assert _names(zip_path) == {MANIFEST_NAME}
+
+
+async def test_backup_writes_manifest(tmp_path):
+    import hashlib
+    import json
+
+    from ATRI.system.backup.manager import MANIFEST_NAME
+
+    _write(tmp_path / "data" / "config" / "bot.json", '{"nickname": "亚托莉"}')
+    _write(tmp_path / "data" / "config" / "empty.txt", "")
+    _make_db(tmp_path / "data" / "sql" / "probe.db")
+
+    zip_path = await _backup(tmp_path)
+
+    with zipfile.ZipFile(zip_path) as archive:
+        names = set(archive.namelist())
+        manifest = json.loads(archive.read(MANIFEST_NAME))
+        payload = archive.read("data/config/bot.json")
+
+    listed = {item["path"]: item for item in manifest["files"]}
+    assert set(listed) == names - {MANIFEST_NAME}
+    assert MANIFEST_NAME not in listed
+
+    entry = listed["data/config/bot.json"]
+    assert entry["size"] == len(payload)
+    assert entry["sha256"] == hashlib.sha256(payload).hexdigest()
+    assert listed["data/config/empty.txt"]["size"] == 0
+
+    assert manifest["file_count"] == len(listed)
+    assert manifest["manifest_version"] == 1
+    assert manifest["schema_version"] >= 1
+    assert manifest["atri_version"]
+    assert "T" in manifest["created_at"]
 
 
 # ------------------------------------------------------------ 轮转

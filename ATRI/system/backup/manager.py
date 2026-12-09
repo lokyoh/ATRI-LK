@@ -1,4 +1,6 @@
 import asyncio
+import hashlib
+import json
 import os
 import shutil
 import sqlite3
@@ -9,6 +11,14 @@ from pathlib import Path
 from ATRI.log import log
 
 BACKUP_PREFIX = "atri-backup-"
+
+MANIFEST_NAME = "manifest.json"
+"""备份根目录的清单：版本、文件列表与校验和。"""
+
+MANIFEST_VERSION = 1
+
+SCHEMA_VERSION = 1
+"""备份内容的布局版本；数据结构变更时递增。"""
 
 DEFAULT_DIRECTORIES = ["data"]
 
@@ -145,10 +155,37 @@ class BackupManager:
                 except OSError as e:
                     log.warning(f"备份文件 {item} 失败：{e}")
 
+    def _manifest(self, staging: Path) -> dict:
+        from ATRI import __sub_version__, __version__
+        from ATRI.utils.datetime import now
+
+        files = []
+        for item in sorted(staging.rglob("*")):
+            if not item.is_file():
+                continue
+            payload = item.read_bytes()
+            files.append(
+                {
+                    "path": item.relative_to(staging).as_posix(),
+                    "size": len(payload),
+                    "sha256": hashlib.sha256(payload).hexdigest(),
+                }
+            )
+        return {
+            "manifest_version": MANIFEST_VERSION,
+            "schema_version": SCHEMA_VERSION,
+            "atri_version": f"{__version__} {__sub_version__}".strip(),
+            "created_at": now().isoformat(timespec="seconds"),
+            "file_count": len(files),
+            "files": files,
+        }
+
     def _zip(self, staging: Path, final: Path) -> None:
+        manifest = json.dumps(self._manifest(staging), ensure_ascii=False, indent=2)
         tmp = final.with_suffix(final.suffix + ".tmp")
         try:
             with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as archive:
+                archive.writestr(MANIFEST_NAME, manifest)
                 for item in sorted(staging.rglob("*")):
                     if item.is_file():
                         archive.write(item, item.relative_to(staging).as_posix())

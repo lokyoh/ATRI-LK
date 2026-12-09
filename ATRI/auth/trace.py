@@ -19,13 +19,15 @@ class AuthTrace:
     bot_id: str
     user_id: str
     group_id: str
+    duration_ms: float = 0.0
 
     def as_log(self) -> str:
         return (
             f"trace={self.trace_id} decision={self.decision} "
             f"stage={self.stage} reason={self.reason or '-'} "
             f"service={self.service or '-'} bot_id={self.bot_id} "
-            f"user_id={self.user_id or '-'} group_id={self.group_id or '-'}"
+            f"user_id={self.user_id or '-'} group_id={self.group_id or '-'} "
+            f"duration={self.duration_ms:.1f}ms"
         )
 
 
@@ -55,6 +57,7 @@ class TraceBuffer:
         bot_id: str,
         user_id: str,
         group_id: str,
+        duration_ms: float = 0.0,
     ) -> AuthTrace:
         entry = AuthTrace(
             trace_id=uuid.uuid4().hex[:12],
@@ -66,6 +69,7 @@ class TraceBuffer:
             bot_id=bot_id,
             user_id=user_id,
             group_id=group_id,
+            duration_ms=round(float(duration_ms), 3),
         )
         self._items.append(entry)
         if decision == "deny":

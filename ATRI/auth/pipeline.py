@@ -1,3 +1,5 @@
+import time
+
 from nonebot.adapters import Bot, Event
 from nonebot.exception import IgnoredException
 from nonebot.matcher import Matcher
@@ -63,7 +65,9 @@ def route_gate(event: Event, bot: Bot) -> bool:
     return bool(user_id or event_group_id(event))
 
 
-def _record(snapshot: AuthSnapshot, result: PolicyResult) -> None:
+def _record(
+    snapshot: AuthSnapshot, result: PolicyResult, duration_ms: float = 0.0
+) -> None:
     auth_trace.trace_buffer.record(
         decision=result.decision.value,
         stage=result.stage or "pipeline",
@@ -72,6 +76,7 @@ def _record(snapshot: AuthSnapshot, result: PolicyResult) -> None:
         bot_id=snapshot.bot_id,
         user_id=snapshot.user_id,
         group_id=snapshot.group_id,
+        duration_ms=duration_ms,
     )
 
 
@@ -118,9 +123,10 @@ async def _deny(
     snapshot: AuthSnapshot,
     result: PolicyResult,
     settings: auth_settings.AuthSettings,
+    duration_ms: float = 0.0,
 ) -> None:
     """统一的拒绝出口：记录追踪、按需提示，然后抛 ``IgnoredException``。"""
-    _record(snapshot, result)
+    _record(snapshot, result, duration_ms)
     await _send_deny_prompt(bot, event, snapshot, result, settings)
     label = _STAGE_LABELS.get(result.stage, result.stage)
     reason = result.reason.value if result.reason is not None else "unknown"
@@ -219,6 +225,10 @@ async def auth_preprocessor(
     withdraw.set_delay(0.0)
 
     snapshot = build_snapshot(event, bot, matcher)
+    started = time.perf_counter()
+
+    def elapsed_ms() -> float:
+        return (time.perf_counter() - started) * 1000
 
     seen: set[str] = state.setdefault(_SEEN_KEY, set())
     service = snapshot.service
@@ -226,11 +236,11 @@ async def auth_preprocessor(
 
     malicious = await _check_malicious(snapshot, config)
     if malicious is not None:
-        await _deny(bot, event, snapshot, malicious, config)
+        await _deny(bot, event, snapshot, malicious, config, elapsed_ms())
 
     result = evaluate(snapshot, consume=consume)
     if result.denied:
-        await _deny(bot, event, snapshot, result, config)
+        await _deny(bot, event, snapshot, result, config, elapsed_ms())
 
     if consume and service:
         seen.add(service)
@@ -238,10 +248,10 @@ async def auth_preprocessor(
     busy = _acquire_slot(snapshot, state)
     if busy is not None:
         result = PolicyResult(Decision.DENY, busy, "service", snapshot.describe())
-        await _deny(bot, event, snapshot, result, config)
+        await _deny(bot, event, snapshot, result, config, elapsed_ms())
 
     _apply_withdraw_delay(snapshot, state)
-    _record(snapshot, result)
+    _record(snapshot, result, elapsed_ms())
 
 
 @event_postprocessor

@@ -114,6 +114,31 @@ def test_qq_group_event_passes(clean_status):
     assert result is None
 
 
+def test_trace_records_duration(clean_status):
+    from ATRI.auth import trace as auth_trace
+    from ATRI.auth.pipeline import auth_preprocessor
+
+    auth_trace.trace_buffer.clear()
+    asyncio.run(auth_preprocessor(_onebot_group_event(), FakeBot(), FakeMatcher(), {}))
+
+    entry = auth_trace.trace_buffer.recent(1)[0]
+    assert entry.duration_ms >= 0.0
+    assert "duration=" in entry.as_log()
+
+    trace = auth_trace.trace_buffer.record(
+        decision="allow",
+        stage="global",
+        reason=None,
+        service=None,
+        bot_id="1",
+        user_id="2",
+        group_id="3",
+        duration_ms=12.3456,
+    )
+    assert trace.duration_ms == 12.346
+    assert auth_trace.trace_buffer.recent(1)[0].duration_ms == 12.346
+
+
 def test_blocked_reason_is_reported(monkeypatch):
     from ATRI.auth.pipeline import auth_preprocessor
     from ATRI.bot.status import GlobalStatus, Statu

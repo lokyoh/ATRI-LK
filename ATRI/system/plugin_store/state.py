@@ -77,7 +77,7 @@ def meta_cached(repo: str) -> dict | None:
     if item is None:
         return None
     stamped, meta = item
-    if time.time() - stamped > META_CACHE_TTL:
+    if time.time() - stamped >= META_CACHE_TTL:
         _meta_cache.pop(repo, None)
         return None
     return meta
@@ -92,7 +92,7 @@ def meta_in_cooldown(repo: str) -> bool:
     stamped = _meta_failures.get(repo)
     if stamped is None:
         return False
-    if time.time() - stamped > META_FAILURE_COOLDOWN:
+    if time.time() - stamped >= META_FAILURE_COOLDOWN:
         _meta_failures.pop(repo, None)
         return False
     return True
@@ -117,7 +117,7 @@ def cached_update_state(plugin_name: str) -> tuple[str, str] | None:
     if item is None:
         return None
     stamped, state = item
-    if time.time() - stamped > UPDATE_CACHE_TTL:
+    if time.time() - stamped >= UPDATE_CACHE_TTL:
         _update_cache.pop(plugin_name, None)
         return None
     return state

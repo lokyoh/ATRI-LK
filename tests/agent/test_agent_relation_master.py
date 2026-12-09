@@ -337,9 +337,22 @@ def test_rel_get_all_three_given(monkeypatch):
             "is_master": True,
         },
     )
+    monkeypatch.setattr(
+        m,
+        "list_known_users",
+        lambda *a, **k: [
+            {
+                "user_id": "2000000001",
+                "nickname": "测试用户",
+                "alias": [],
+                "relation": "很熟",
+            }
+        ],
+    )
 
     out = asyncio.run(_rc().call(_data(name="测试用户", master=True, list_all=True)))
 
     assert "喜欢安静" in out
     assert "主人：2000000001" in out
     assert "你认识的人" in out
+    assert "- 2000000001（测试用户）" in out

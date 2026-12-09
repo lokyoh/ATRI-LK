@@ -25,6 +25,7 @@ from .api.tabs.plugin_manage import router as plugin_router
 from .api.tabs.plugin_manage.store import router as store_router
 from .api.tabs.scheduler import router as scheduler_router
 from .auth import router as auth_router
+from .errors import install_error_handlers
 from .public import init_public
 
 plugin = Service(
@@ -87,6 +88,7 @@ async def _():
         app: FastAPI = nonebot.get_app()
         app.include_router(BaseApiRouter)
         app.include_router(WsApiRouter)
+        install_error_handlers(app)
         await init_public(app)
         _audit_route_auth(app)
         log.info("API启动成功")

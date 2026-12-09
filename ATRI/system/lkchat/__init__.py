@@ -14,6 +14,7 @@ from nonebot.adapters.qq import MessageEvent as QQMessageEvent
 from nonebot.matcher import Matcher
 
 from ATRI import IMG_DIR
+from ATRI.adapter import view
 from ATRI.log import log
 from ATRI.message import (
     ATRIMessage,
@@ -105,7 +106,7 @@ async def _(event: MessageEvent | QQMessageEvent):
     mem = user_info.memory
     if len(mem) == 0:
         await show_mem.finish("暂时没有对你的记忆哦，快去与亚托莉多多交流吧")
-    if isinstance(event, QQMessageEvent):
+    if view.mtype(event) == view.QQ:
         md_mem = get_atri_memory(mem, 1)
     else:
         md_mem = get_atri_memory(mem)
@@ -129,7 +130,7 @@ async def _(event: MessageEvent | QQMessageEvent):
         removed = user_info.memory.pop(num - 1)
         save_user_info(user_id, user_info)
         msg = MessageBuilder().text(f"已删除第 {num} 条记忆：{removed}")
-        if user_info.memory and isinstance(event, MessageEvent):
+        if user_info.memory and view.mtype(event) == view.ONEBOT:
             msg.image(await md_to_pic(get_atri_memory(user_info.memory)))
     except Exception:
         await del_mem.finish("输入错误")

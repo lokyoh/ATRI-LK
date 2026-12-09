@@ -8,11 +8,11 @@ from typing import ClassVar
 
 import anyio
 from jinja2 import Environment, FileSystemLoader
-from nonebot.adapters.onebot.v11 import GroupMessageEvent, MessageSegment
-from nonebot.adapters.qq import GroupMessageCreateEvent
+from nonebot.adapters.onebot.v11 import MessageSegment
 from PIL import Image
 
 from ATRI import IMG_DIR, RES_DIR, __sub_version__, __version__, conf
+from ATRI.adapter import view
 from ATRI.bot import BotUtils
 from ATRI.exceptions import ServiceNotFoundError
 from ATRI.log import log
@@ -459,14 +459,12 @@ class Helper:
         user_id = str(event.get_user_id())
         if is_master_user(user_id):
             level = 2
-        elif isinstance(event, GroupMessageEvent) and event.sender.role in [
+        elif view.is_group(event) and view.role(event) in [
             "admin",
             "owner",
         ]:
             level = 1
-        group_id = (
-            str(event.get_user_id()) if isinstance(event, GroupMessageEvent) else ""
-        )
+        group_id = view.user_id(event) if view.is_group(event) else ""
         # 轻量缓存键：不依赖完整服务数据
         signature_data = json.dumps(
             {
@@ -529,8 +527,7 @@ class Helper:
             if sc is not None and sc.enabled:
                 usable = True
                 if user_id in sc.disable_user or (
-                    isinstance(event, GroupMessageEvent)
-                    and group_id in sc.disable_group
+                    view.is_group(event) and group_id in sc.disable_group
                 ):
                     usable = False
             si = _s.get_info().model_dump()
@@ -577,16 +574,12 @@ class Helper:
         user_id = str(event.get_user_id())
         if is_master_user(user_id):
             level = 2
-        elif isinstance(
-            event, GroupMessageCreateEvent
-        ) and event.author.member_role in [
+        elif view.is_group(event) and view.role(event) in [
             "admin",
             "owner",
         ]:
             level = 1
-        group_id = (
-            str(event.group_id) if isinstance(event, GroupMessageCreateEvent) else ""
-        )
+        group_id = view.group_id(event)
         # 收集服务，按类型分组
         services: dict[str, list] = {}
         for _type in Service.ServiceType:
@@ -616,8 +609,7 @@ class Helper:
             if sc is not None and sc.enabled:
                 usable = True
                 if user_id in sc.disable_user or (
-                    isinstance(event, GroupMessageCreateEvent)
-                    and group_id in sc.disable_group
+                    view.is_group(event) and group_id in sc.disable_group
                 ):
                     usable = False
             si = info.model_dump()

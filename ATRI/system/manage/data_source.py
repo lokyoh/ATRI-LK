@@ -2,8 +2,8 @@ from pathlib import Path
 
 from nonebot import get_bot
 from nonebot.adapters import Bot
-from nonebot.adapters.onebot.v11 import GroupMessageEvent
 
+from ATRI.adapter import view
 from ATRI.auth import ban as auth_ban
 from ATRI.bot import BotStatus
 from ATRI.exceptions import load_error
@@ -106,7 +106,7 @@ class BotManager:
 
     async def toggle_group_enabled(self, event) -> bool:
         """翻转当前群的开关，返回新状态。"""
-        if not isinstance(event, GroupMessageEvent):
+        if not view.is_group(event):
             raise Exception("该功能只能在群聊中使用")
         return await auth_ban.toggle_group_enabled(str(event.group_id))
 
@@ -143,7 +143,7 @@ class BotManager:
         return data.enabled
 
     def toggle_group_service(self, service: str, event) -> bool:
-        if isinstance(event, GroupMessageEvent):
+        if view.is_group(event):
             group_id = str(event.group_id)
             serv = ServiceTools(service)
             try:

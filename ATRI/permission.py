@@ -4,11 +4,10 @@ from threading import Lock
 from typing import ClassVar
 
 from nonebot.adapters import Bot, Event
-from nonebot.adapters.onebot.v11 import GroupMessageEvent
-from nonebot.adapters.qq import GroupMessageCreateEvent
 from nonebot.permission import Permission as _Permission
 
 from ATRI import conf
+from ATRI.adapter.view import is_group, role
 from ATRI.dir import SYS_CONFIG_DIR
 from ATRI.utils import FileDealer
 
@@ -147,12 +146,9 @@ class Admin:
     GROUP_ADMIN: ClassVar = ["admin", "owner"]
 
     async def __call__(self, bot: Bot, event: Event) -> bool:
-        if isinstance(event, GroupMessageEvent):
-            return event.sender.role in self.GROUP_ADMIN or is_master(bot, event)
-        if isinstance(event, GroupMessageCreateEvent):
-            return event.author.member_role in self.GROUP_ADMIN or is_master(bot, event)
-        else:
+        if not is_group(event):
             return False
+        return role(event) in self.GROUP_ADMIN or is_master(bot, event)
 
 
 _load_masters()

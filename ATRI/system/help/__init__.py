@@ -3,6 +3,7 @@ from nonebot.adapters.onebot.v11 import ActionFailed, MessageEvent
 from nonebot.adapters.qq import MessageEvent as QQMessageEvent
 from nonebot.internal.params import ArgPlainText
 
+from ATRI.adapter import view
 from ATRI.message import QQMessage
 from ATRI.permission import MASTER
 from ATRI.service import Service
@@ -24,7 +25,7 @@ menu = plugin.on_command("菜单", "获取食用bot的方法", aliases={"menu"})
 
 @menu.handle()
 async def _(event: Event):
-    if isinstance(event, QQMessageEvent):
+    if view.mtype(event) == view.QQ:
         await menu.finish(QQMessage.md_msg(Helper().qq_menu()))
     await menu.finish(Helper().menu())
 

@@ -5,7 +5,6 @@ from collections.abc import Callable
 from nonebot.adapters.onebot.v11 import (
     Bot,
     FriendRequestEvent,
-    GroupMessageEvent,
     GroupRequestEvent,
     Message,
     MessageEvent,
@@ -13,6 +12,7 @@ from nonebot.adapters.onebot.v11 import (
 from nonebot.matcher import Matcher
 from nonebot.params import ArgPlainText, CommandArg
 
+from ATRI.adapter import view
 from ATRI.auth.ban import purge_expired
 from ATRI.message import MessageBuilder
 from ATRI.permission import ADMIN, MASTER
@@ -186,7 +186,7 @@ group_level = plugin.on_command("群权限", "设置用户在本群的权限等�
 
 @group_level.handle()
 async def _(event: MessageEvent, args: Message = CommandArg()):
-    if not isinstance(event, GroupMessageEvent):
+    if not view.is_group(event):
         await group_level.finish("该功能只能在群聊中使用")
     parts = args.extract_plain_text().strip().split(maxsplit=1)
     if len(parts) != 2:
@@ -207,7 +207,7 @@ group_level_list = plugin.on_command(
 
 @group_level_list.handle()
 async def _(event: MessageEvent):
-    if not isinstance(event, GroupMessageEvent):
+    if not view.is_group(event):
         await group_level_list.finish("该功能只能在群聊中使用")
     levels = await BotManager().get_group_levels(str(event.group_id))
     if not levels:

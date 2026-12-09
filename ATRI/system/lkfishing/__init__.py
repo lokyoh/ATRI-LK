@@ -6,6 +6,7 @@ from nonebot.exception import FinishedException
 from nonebot.internal.matcher import Matcher
 from nonebot.internal.params import ArgPlainText
 
+from ATRI.adapter import view
 from ATRI.bot import BotUtils
 from ATRI.message import ATRIMessage, QQMessage, img_msg
 from ATRI.service import Service
@@ -74,7 +75,7 @@ async def _(event: MessageEvent | QQMessageEvent):
         await through.send("🎣中...请等待🐟上钩...")
         await asyncio.sleep(wait_time)
         FishingController.fish_bite(user_id)
-        if isinstance(event, QQMessageEvent):
+        if view.mtype(event) == view.QQ:
             await through.send(
                 QQMessage.md_msg(
                     f"!!!🐟上钩了,快输入[{QQMessage.cmd(f'{BotUtils.get_command_start()}收线')}]!!!"

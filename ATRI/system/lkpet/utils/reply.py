@@ -38,8 +38,7 @@ from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import quote
 
-from nonebot.adapters.qq import MessageEvent as QQMessageEvent
-
+from ATRI.adapter import view
 from ATRI.log import log
 from ATRI.message import QQMessage
 
@@ -91,7 +90,7 @@ def is_qq(event: Any = None) -> bool:
     """这个事件是不是来自 QQ 官方适配器。"""
     if event is None:
         event = current_event()
-    return isinstance(event, QQMessageEvent)
+    return view.mtype(event) == view.QQ
 
 
 #: 内联命令标记整段（含属性）。

@@ -16,6 +16,7 @@ from nonebot.matcher import Matcher
 from nonebot.params import ArgPlainText, CommandArg
 
 from ATRI import conf
+from ATRI.adapter import view
 from ATRI.bot import BotUtils
 from ATRI.log import log
 from ATRI.message import QQMessage
@@ -145,10 +146,7 @@ async def _(matcher: Matcher, args: BaseMessage = CommandArg()):
 @goods_list.got("shop_name", prompt="要浏览那个商店呢?速速")
 async def _(event: MessageEvent | QQMessageEvent, shop_name=ArgPlainText("shop_name")):
     shop_name = lk_util.clean_str(shop_name)
-    mtype = 0
-    if isinstance(event, QQMessageEvent):
-        mtype = 1
-    mg = await LKBot.get_goods_list(shop_name, mtype)
+    mg = await LKBot.get_goods_list(shop_name, view.mtype(event))
     await mg.send_message(goods_list)
 
 
@@ -199,7 +197,7 @@ async def _(
             lk_util.item_change(user_id, "改名卡", 1)
         await change_name.finish(msg)
     else:
-        if isinstance(event, QQMessageEvent):
+        if view.mtype(event) == view.QQ:
             await change_name.finish(
                 QQMessage.md_msg(
                     f"没有改名卡，请先{QQMessage.cmd(f'{cmd_start}购买 基础商店 改名卡', '购买')}"
@@ -230,7 +228,7 @@ async def _(event: MessageEvent | QQMessageEvent):
     ):
         await get_binding_secret.finish("请私聊获取绑定密钥")
     if not lk_util.is_valid_user(event.get_user_id()):
-        if isinstance(event, QQMessageEvent):
+        if view.mtype(event) == view.QQ:
             await get_binding_secret.finish(QQMessage.md_msg(BIND_TIP))
         await get_binding_secret.finish(lk_util.bind_tip)
     await get_binding_secret.finish(LKBot.get_binding_secret(event.get_user_id()))

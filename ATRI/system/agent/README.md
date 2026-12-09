@@ -22,7 +22,16 @@ ATRI/system/agent/
 ├── agent/               # Agent 实际运行逻辑
 │   ├── chat_chain.py    # 对话链路
 │   ├── memes.py         # 表情清单：分类描述、随机取图、可用表情
-│   ├── function_calling.py
+│   ├── function_calling.py      # 功能调用框架：基类、注册表、权限求值入口
+│   ├── functions/       # 具体功能实现，按领域分模块
+│   │   ├── __init__.py  # FUNCTION_CALLINGS：注册顺序即提示词顺序
+│   │   ├── chat.py      # say / say_exact / call / md / face
+│   │   ├── relations.py # 好感、关系、情绪、用户资料
+│   │   ├── tasks.py     # 定时任务
+│   │   ├── services.py  # 系统服务与命令查询
+│   │   ├── memory.py    # 联网搜索与记忆读写
+│   │   ├── skills.py    # 技能索引与正文
+│   │   └── life.py      # 日程 / 穿搭 / 家 / 位置
 │   ├── function_permission.py  # 三级权限与作用域求值
 │   ├── action_executor.py      # 校验 / 分流 / 并发 / 回填
 │   ├── outbox.py        # 聊天输出队列（保序发送）
@@ -488,10 +497,10 @@ ATRI Agent 的典型生命周期大致如下：
 - 新增 provider：新建一个模块并调用 `register_provider(ProviderSpec(...))`，WebUI 的类型下拉与连通性测试会自动出现它；`_template.py` 是现成的模板
 - 新增模型：在 `data/config/system/provider.yml` 的 `models` 里加一项，`type` 写能力（`general` / `image` / `tts` / `embedding`），可写多个
 - 新增使用点：在 `llm/model.py` 的 `SLOT_SPECS` 加一条，再在 `config.py` 加对应字段，`model_health.py` 的 `GROUP_BY_SLOT` 决定它出现在哪个分组
-- 追加工具调用：扩展 `agent/function_calling.py`，并声明 `scope` / `returns_data` / `parallel_safe`
+- 追加工具调用：在 `agent/functions/` 对应领域模块里写功能类，声明 `scope` / `returns_data` / `parallel_safe`，再把类加进 `functions/__init__.py` 的 `FUNCTION_CALLINGS`（顺序决定提示词顺序）
 - 新增聊天输出类型：扩展 `brain/chat_model.py` 与 `reply_pipeline.py`
 - 增加记忆策略：调整 `agent/memory/` 模块逻辑
-- 增加生活能力：扩展 `agent/life/`，并在 `function_calling.py` 暴露新函数
+- 增加生活能力：扩展 `agent/life/`，在 `agent/functions/life.py` 暴露新函数
 
 ## 10. 常见异常
 

@@ -1,4 +1,5 @@
 from tortoise import Tortoise
+from tortoise.exceptions import ConfigurationError
 
 from ATRI.bot.statistics import model as statistics_model
 from ATRI.dir import DB_DIR
@@ -47,6 +48,11 @@ async def init_database():
 
 
 async def close_database_connection():
+    """关连接。startup 没跑过、或已经关过一次时静默跳过。"""
     log.info("正在关闭数据库连接...")
-    await Tortoise.close_connections()
+    try:
+        await Tortoise.close_connections()
+    except ConfigurationError:
+        log.info("数据库未初始化，跳过关闭")
+        return
     log.info("数据库成功关闭")

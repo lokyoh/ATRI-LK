@@ -35,5 +35,6 @@ async def startup():
 @driver.on_shutdown
 async def shutdown():
     await close_database_connection()
-    scheduler.shutdown(False)
+    if scheduler.running:
+        scheduler.shutdown(False)
     log.info("感谢使用")

@@ -2,7 +2,6 @@
 /config_backup.yml
 /nonebot_plugins.json
 /data/
-/tests/
 /ATRI-LK-plugin/
 /plugins/*
 __pycache__/

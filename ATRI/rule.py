@@ -8,6 +8,7 @@ def to_bot() -> Rule:
 
     return Rule(_to_bot)
 
+
 def check_event_type(event_type: type[Event] | tuple[type[Event], ...]) -> Rule:
     async def check(event: Event) -> bool:
         return isinstance(event, event_type)

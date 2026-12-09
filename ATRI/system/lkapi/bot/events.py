@@ -19,5 +19,5 @@ __all__ = [
     "item_loading_events",
     "sign_in_events",
     "user_info_events",
-    "user_name_changed_events"
+    "user_name_changed_events",
 ]

@@ -76,9 +76,7 @@ class ApiDataSource:
         return like_plugin
 
     @classmethod
-    async def __get_group_detail_disable_plugin(
-        cls, group: str
-    ) -> list[Plugin]:
+    async def __get_group_detail_disable_plugin(cls, group: str) -> list[Plugin]:
         """获取群组禁用插件
 
         参数:

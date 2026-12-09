@@ -29,7 +29,7 @@ async def _rss_menu(event: MessageEvent):
 
     result = (
         MessageBuilder("Rss Helper:")
-        .text(f"可用订阅源: {', '.join(map(str, rss_list)).replace('rss_', str())}")
+        .text(f"可用订阅源: {', '.join(map(str, rss_list)).replace('rss_', '')}")
         .text(f"详细请: {BotUtils.get_command_start()}帮助 rss.(订阅源)")
     )
     await rss_menu.finish(result)

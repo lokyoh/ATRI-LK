@@ -368,9 +368,7 @@ async def system_status_realtime(websocket: WebSocket):
     # 共享采样广播：psutil 采集由 STATUS_BROADCASTER 单任务承担，
     # 连接只做订阅，不再每连接独立计算
 
-    def build(
-        handshake: dict, enqueue: Callable[[str], None]
-    ) -> Callable[[], None]:
+    def build(handshake: dict, enqueue: Callable[[str], None]) -> Callable[[], None]:
         # 立即回放最近一次快照，前端不用等一个采样周期
         if STATUS_BROADCASTER.last_payload:
             enqueue(STATUS_BROADCASTER.last_payload)

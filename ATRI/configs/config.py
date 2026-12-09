@@ -27,10 +27,12 @@ class Config:
         r_c_v = raw_conf.get("ConfigVersion")
         c_v = conf.get("ConfigVersion")
 
-        if tuple(map(int, r_c_v.split('.')[:2])) != tuple(map(int, c_v.split('.')[:2])):
-            shutil.copy2(config_path, config_path.with_name('config_backup.yml'))
+        if tuple(map(int, r_c_v.split(".")[:2])) != tuple(map(int, c_v.split(".")[:2])):
+            shutil.copy2(config_path, config_path.with_name("config_backup.yml"))
             os.remove(config_path)
-            print("!!! 你的 config.yml 文件已废弃,已自动为你备份为 config_backup.yml 并删除原文件,请重新启动重新配置")
+            print(
+                "!!! 你的 config.yml 文件已废弃,已自动为你备份为 config_backup.yml 并删除原文件,请重新启动重新配置"
+            )
             sleep(3)
             sys.exit(-1)
 
@@ -38,15 +40,21 @@ class Config:
         self.config_model: ConfigModel = ConfigModel.model_validate(self.config)
 
         if r_c_v != c_v:
-            shutil.copy2(config_path, config_path.with_name('config_backup.yml'))
+            shutil.copy2(config_path, config_path.with_name("config_backup.yml"))
             self.config_model.ConfigVersion = r_c_v
             self.save_conf()
             print("!!! 你的 config.yml 文件已过时,已自动为你备份并自动更新")
 
     def save_conf(self):
         self.config = self.config_model.model_dump()
-        with open(self.config_path, 'w', encoding='utf-8') as file:
-            yaml.dump(self.config, file, allow_unicode=True, default_flow_style=False, sort_keys=False)
+        with open(self.config_path, "w", encoding="utf-8") as file:
+            yaml.dump(
+                self.config,
+                file,
+                allow_unicode=True,
+                default_flow_style=False,
+                sort_keys=False,
+            )
 
     def get_runtime_conf(self) -> dict:
         bot_conf = BotConfig.model_validate(self.config["BotConfig"])

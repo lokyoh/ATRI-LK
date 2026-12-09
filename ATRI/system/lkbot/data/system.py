@@ -3,6 +3,7 @@ from ATRI.exceptions import BotRuntimeError
 
 class LkSystemData:
     """系统运行时参数"""
+
     exp_mul = 100
     love_mul = 100
 

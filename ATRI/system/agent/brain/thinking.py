@@ -584,7 +584,8 @@ class ThinkingModel:
                 chat_id=str(args.chat_id),
                 rounds=thinking_times,
                 duration=time.perf_counter() - started,
-                hit_limit=thinking_times >= limit,
+                # 最多 limit+1 轮：跑满宽限轮才算撞顶
+                hit_limit=thinking_times > limit,
                 failed=failed,
                 # 非 chat 的 trace 必须能和正常回复区分开。
                 # 之前漏传这个字段，导致真实数据里 proactive 全是 0，

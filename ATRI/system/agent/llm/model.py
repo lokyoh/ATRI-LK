@@ -5,6 +5,7 @@ import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from enum import Enum
+from functools import partial
 from typing import Any
 
 import httpx
@@ -14,6 +15,7 @@ from ATRI.exceptions import str_traceback
 from ..utils import log, request
 from .contents import LLMContents, LLMMessages
 from .log import log_llm_call
+from .retry import call_with_retry, classify, describe
 from .token import MTYM, TokenUsage
 
 NO_MODEL_ERR = "没有可用的模型"
@@ -546,17 +548,21 @@ class LLMManager:
                 log.debug(f"使用点 '{slot}' 仍按注册顺序使用 {models[0].name}")
 
         cache_key = cache_identity(app_id, self.device_id)
+        failures: list[str] = []
+        last_status: int | None = None
         for model in candidates:
-            times = 0
-            while True:
-                try:
-                    return await self.call_model(model, content, event, cache_key)
-                except Exception:
-                    pass
-                times += 1
-                if times >= 3:
-                    break
-        raise ModelRequestError(ALL_MODEL_RESP_ERR)
+            try:
+                return await call_with_retry(
+                    partial(self.call_model, model, content, event, cache_key)
+                )
+            except Exception as exc:
+                failures.append(f"{model.name}（{classify(exc).value}）{describe(exc)}")
+                status = getattr(exc, "status_code", None)
+                if isinstance(status, int):
+                    last_status = status
+        raise ModelRequestError(
+            f"{ALL_MODEL_RESP_ERR}：{'；'.join(failures)}", status_code=last_status
+        )
 
     def embedding_identity(self) -> tuple[str, str]:
         """当前向量模型的 (注册名, 真实模型 id)；没有配置时返回空串对。

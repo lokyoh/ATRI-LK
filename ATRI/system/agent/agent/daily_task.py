@@ -22,11 +22,11 @@ async def agent_daily_task():
 
 
 def _cleanup_chat_files(path: Path, days: int = 30) -> int:
-    """删掉过期的聊天历史 json 与 md 卡片正文，返回删除条数。
+    """删掉过期的聊天历史 json，以及按 mtime 判期的 md 正文与工具全文 txt。
 
     两类文件命名不同，判期方式也不同：历史是 `<date>.json`，
-    md 是 `<时间戳>.md`。旧逻辑只用 `fromisoformat` 判所有文件，
-    md 一律抛 ValueError 被跳过，于是永久累积。
+    md / txt 是 `<时间戳>`。旧逻辑只用 `fromisoformat` 判所有文件，
+    其余一律抛 ValueError 被跳过，于是永久累积。
     """
     from datetime import date, timedelta
 
@@ -38,7 +38,7 @@ def _cleanup_chat_files(path: Path, days: int = 30) -> int:
     for file_path in path.rglob("*"):
         if not file_path.is_file():
             continue
-        if file_path.suffix == ".md":
+        if file_path.suffix in {".md", ".txt"}:
             try:
                 if file_path.stat().st_mtime < md_cutoff:
                     file_path.unlink()

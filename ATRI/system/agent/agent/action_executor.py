@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from ATRI.exceptions import str_traceback
@@ -63,6 +65,16 @@ DEFAULT_MAX_PARALLEL = 4
 #: 单轮副作用上限，防止模型刷屏。
 DEFAULT_MAX_SIDE_EFFECTS = 5
 
+#: 单条工具结果回填的字符上限。超出的全文落到 chat 目录，只回填预览。
+MAX_RESULT_CHARS = 4000
+
+RESULT_PREVIEW_CHARS = 800
+
+#: 异常回填里保留的字符上限，超出的截图无意义且会灌满上下文。
+MAX_ERROR_CHARS = 200
+
+_PATH_RE = re.compile(r"[A-Za-z]:\\[^\s，,；;]*|/(?:home|Users)/[^\s，,；;]*")
+
 
 @dataclass
 class CallResult:
@@ -70,6 +82,7 @@ class CallResult:
     ok: bool
     value: Any = None
     error: str = ""
+    error_type: str = ""
     duration: float = 0.0
     legacy_name: str = ""
     side_effect: bool = False
@@ -94,6 +107,46 @@ class _Prepared:
     returns_data: bool
     parallel_safe: bool
     target: str = ""
+
+
+def _collapse(text: Any, limit: int) -> str:
+    return " ".join(str(text).split())[:limit]
+
+
+def _error_detail(result: CallResult) -> str:
+    text = _PATH_RE.sub("<路径>", _collapse(result.error, MAX_ERROR_CHARS))
+    if result.error_type:
+        return f"{result.error_type}: {text}" if text else result.error_type
+    return text or "未知错误"
+
+
+def _spill_result(item: _Prepared, text: str) -> str | None:
+    """完整结果落到 chat 目录，换回一个给模型看的路径。"""
+    try:
+        from ..service import plugin
+
+        folder = plugin.get_path() / "chat" / (item.data.chat_id or "_") / "tool"
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / f"{item.name}-{int(time.time() * 1000)}.txt"
+        path.write_text(text, encoding="utf-8")
+    except Exception as exc:
+        log.debug(f"工具结果落盘失败，仅截断回填：{exc}")
+        return None
+    try:
+        return str(path.relative_to(Path.cwd()))
+    except ValueError:
+        return str(path)
+
+
+def _bounded_result(item: _Prepared, value: Any) -> str:
+    text = value if isinstance(value, str) else str(value)
+    if len(text) <= MAX_RESULT_CHARS:
+        return text
+    head = text[:RESULT_PREVIEW_CHARS]
+    path = _spill_result(item, text)
+    if path is None:
+        return f"{head}…（已截断，共 {len(text)} 字，全文未能保存）"
+    return f"{head}…（已截断，共 {len(text)} 字，全文见 {path}，需要时用 read 读取）"
 
 
 class ActionExecutor:
@@ -459,6 +512,7 @@ class ActionExecutor:
                 name=item.name,
                 ok=False,
                 error=str(exc),
+                error_type=type(exc).__name__,
                 duration=time.perf_counter() - started,
                 legacy_name=item.raw_name if item.raw_name != item.name else "",
                 side_effect=True,
@@ -513,6 +567,7 @@ class ActionExecutor:
                     name=item.name,
                     ok=False,
                     error=str(exc),
+                    error_type=type(exc).__name__,
                     duration=time.perf_counter() - started,
                     legacy_name=item.raw_name if item.raw_name != item.name else "",
                 )
@@ -525,8 +580,11 @@ class ActionExecutor:
                 return ""
             if result.error == "timeout":
                 return f"调用{item.name}超时,请勿再次调用"
-            return f"调用{item.name}失败,请勿再次调用"
+            return (
+                f"调用{item.name}失败：{_error_detail(result)}。"
+                "参数类型不符请按声明重写后重试，其余情况请勿再次调用"
+            )
         if result.side_effect or result.value is None:
             # 副作用调用的返回值一律丢弃：它只负责改状态，不需要模型消化。
             return f"调用{item.name}完成"
-        return f"调用{item.name}成功,返回:{result.value}"
+        return f"调用{item.name}成功,返回:{_bounded_result(item, result.value)}"

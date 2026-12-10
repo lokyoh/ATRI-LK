@@ -16,7 +16,7 @@ class RssError(BaseBotException):
 
 
 rss_helper = Service(
-    "rss", "Rss系插件助手", "1.0.1", Service.ServiceType.SUBSCRIBE
+    "rss", "Rss系插件助手", "1.0.2", Service.ServiceType.SUBSCRIBE
 ).permission(ADMIN)
 
 rss_menu = rss_helper.on_command("rss", "Rss帮助菜单")

@@ -6,7 +6,7 @@ from .config import BackupConfig
 from .manager import BackupManager
 
 plugin = (
-    Service("备份", "备份 data 目录与数据库", "0.1.0", Service.ServiceType.SYSTEM)
+    Service("备份", "备份 data 目录与数据库", "0.1.1", Service.ServiceType.SYSTEM)
     .allow_switch(False)
     .permission(MASTER)
 )

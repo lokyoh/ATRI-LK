@@ -31,7 +31,7 @@ from .public import init_public
 plugin = Service(
     service="WebAPI",
     docs="ATRI的webapi",
-    version="0.0.11",
+    version="0.0.12",
     type_=Service.ServiceType.HIDDEN,
 )
 

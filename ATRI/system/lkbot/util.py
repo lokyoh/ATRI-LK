@@ -17,7 +17,7 @@ from .data.shop import shops
 from .data.user import UserData, users
 from .tools.get_pic import set_local_image_func
 
-PLUGIN_VERSION = "0.12.0"
+PLUGIN_VERSION = "0.12.1"
 """lkbot插件版本"""
 PLUGIN_DIR = Path(".") / "data" / "plugins" / "lkbot"
 """lkbot插件数据路径"""

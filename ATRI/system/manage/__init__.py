@@ -102,7 +102,7 @@ def _ban_message(kind: str, target: str, minutes: float, reason: str) -> str:
 
 
 plugin = (
-    Service("管理", "控制 ATRI 的各项服务", "1.2.0", Service.ServiceType.SYSTEM)
+    Service("管理", "控制 ATRI 的各项服务", "1.2.1", Service.ServiceType.SYSTEM)
     .permission(MASTER)
     .allow_switch(False)
 )

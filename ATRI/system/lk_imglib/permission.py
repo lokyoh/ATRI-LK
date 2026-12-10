@@ -1,8 +1,7 @@
 from nonebot.adapters import Bot, Event
-from nonebot.adapters.onebot.v11 import GroupMessageEvent
-from nonebot.adapters.qq import GroupMessageCreateEvent
 from nonebot.permission import Permission
 
+from ATRI.adapter import view
 from ATRI.permission import Admin
 from ATRI.system.lkapi.bot import util
 
@@ -30,15 +29,13 @@ class GroupImgLibPermission:
         config: LKImgLibConfig = plugin_config
         if not config.get("allow_group_store"):
             return False
-        if not isinstance(event, GroupMessageEvent) or not isinstance(
-            event, GroupMessageCreateEvent
-        ):
+        if not view.is_group(event):
             return False
         user_id = event.get_user_id()
-        group_id = str(event.group_id)
+        group_id = view.group_id(event)
         if group_id in config.get("block_group_store", []):
             return False
-        if util.is_master(user_id) or Admin()(bot, event):
+        if util.is_master(user_id) or await Admin()(bot, event):
             return True
         return user_id in config.get("group_lib_permission", {}).get(group_id, [])
 

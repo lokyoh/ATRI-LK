@@ -35,6 +35,32 @@ TRAVEL_DEFAULT_MINUTES = 15
 TRAVEL_MAX_MINUTES = 45
 
 
+def _overlaps(left: ScheduleEntry, right: ScheduleEntry) -> bool:
+    return left.start_min < right.end_min and right.start_min < left.end_min
+
+
+def _same_entry(left: ScheduleEntry, right: ScheduleEntry) -> bool:
+    return (
+        left.start_min == right.start_min
+        and left.end_min == right.end_min
+        and left.kind is right.kind
+        and left.activity == right.activity
+        and left.place == right.place
+    )
+
+
+def _merge_removed(
+    current: list[ScheduleEntry], fresh: list[ScheduleEntry]
+) -> list[ScheduleEntry]:
+    """累加被覆盖的骨架段：同一天多次填入各自记自己盖掉的那几段。"""
+    merged = list(current)
+    for slot in fresh:
+        if any(_same_entry(item, slot) for item in merged):
+            continue
+        merged.append(slot)
+    return sorted(merged, key=lambda entry: entry.start_min)
+
+
 def _shift_date(date: str, days: int) -> str:
     try:
         cur = datetime.datetime.strptime(date, "%Y-%m-%d")
@@ -102,7 +128,7 @@ class ScheduleStore:
         return changed
 
     def remove_entry(self, date: str, start: str, end: str, activity: str = "") -> bool:
-        """删掉匹配的一条填入条目；骨架不受影响。"""
+        """删掉匹配的一条填入条目；被它盖掉的骨架段会还原。"""
         plan = self.load(date)
         low = day_minutes(parse_time(start))
         high = day_minutes(parse_time(end))
@@ -118,6 +144,18 @@ class ScheduleStore:
         if not target:
             return False
         plan.entries = [entry for entry in plan.entries if entry not in target]
+        restored = [
+            slot
+            for slot in plan.routine_removed
+            if not any(_overlaps(slot, entry) for entry in plan.entries)
+        ]
+        if restored:
+            plan.routine_removed = [
+                slot for slot in plan.routine_removed if slot not in restored
+            ]
+            plan.routine = sorted(
+                plan.routine + restored, key=lambda entry: entry.start_min
+            )
         self.save(plan)
         next_date = _shift_date(date, 1)
         if next_date:
@@ -270,12 +308,47 @@ class ScheduleStore:
                     skipped=skipped,
                 )
 
+        plan = self.load(date)
+        clip: tuple[int, int] | None = None
+        if start or end:
+            # 窗口裁剪必须先于冲突求解：被裁掉的条目不该再去动当天的骨架。
+            window_start = (
+                day_minutes(parse_time(start))
+                if start
+                else min(entry.start_min for entry in normalized)
+            )
+            window_end = (
+                day_minutes(parse_time(end))
+                if end
+                else max(entry.end_min for entry in normalized)
+            )
+            if window_end <= window_start:
+                window_end += 24 * 60
+            clip = (window_start, window_end)
+            in_range: list[ScheduleEntry] = []
+            for entry in normalized:
+                if entry.start_min < window_start or entry.end_min > window_end:
+                    skipped.append(
+                        f"{entry_span(entry)} 超出指定范围 "
+                        f"{format_time(window_start)}-{format_time(window_end)}，已跳过"
+                    )
+                    continue
+                in_range.append(entry)
+            normalized = in_range
+            if not normalized:
+                return FillResult(
+                    ok=False,
+                    message=_nothing_fits(skipped),
+                    warnings=notes + skipped,
+                    skipped=skipped,
+                )
+
         # 昨天跨零点的尾巴已经发生，不许挪动，也不落盘。
         carried = self.carried_entries(date)
         base = self.routine_slots(date)
         carried_index = set(range(len(base), len(base) + len(carried)))
         # 撞上骨架时先把当天的骨架整体挪开/拆段，再落盘填入层。
-        slots, normalized, hints, conflicts = resolve_conflicts(
+        slots, normalized, hints, conflicts, removed = resolve_conflicts(
             list(normalized),
             base + carried,
             now_min,
@@ -291,9 +364,21 @@ class ScheduleStore:
                 skipped=skipped,
             )
         # 出门了要安排回家：骨架挪过之后要按新的骨架算空档。
+        auto_from = len(normalized)
         normalized = self._ensure_return(normalized, Routine(slots=slots), notes)
+        if clip is not None and len(normalized) > auto_from:
+            # 返程落在用户选的窗口之外就不写：窗口语义优先于「一定回家」。
+            low, high = clip
+            tail = normalized[auto_from:]
+            kept_tail = [
+                entry
+                for entry in tail
+                if low <= entry.start_min and entry.end_min <= high
+            ]
+            if len(kept_tail) != len(tail):
+                notes.append("返程超出所选时间段，未写入")
+            normalized = normalized[:auto_from] + kept_tail
 
-        plan = self.load(date)
         if start or end or truncate_after:
             # 显式给了窗口：按窗口整段替换（WebUI 的「改写这段时间」）。
             if start:
@@ -307,25 +392,6 @@ class ScheduleStore:
             if window_end <= window_start:
                 window_end += 24 * 60
 
-            if start or end:
-                in_range: list[ScheduleEntry] = []
-                for entry in normalized:
-                    if entry.start_min < window_start or entry.end_min > window_end:
-                        skipped.append(
-                            f"{entry_span(entry)} 超出指定范围 "
-                            f"{format_time(window_start)}-{format_time(window_end)}，已跳过"
-                        )
-                        continue
-                    in_range.append(entry)
-                normalized = in_range
-                if not normalized:
-                    return FillResult(
-                        ok=False,
-                        message=_nothing_fits(skipped),
-                        warnings=notes + skipped,
-                        skipped=skipped,
-                    )
-
             kept = self._subtract(list(plan.entries), window_start, window_end)
             if truncate_after:
                 kept = [entry for entry in kept if entry.end_min <= window_end]
@@ -338,6 +404,9 @@ class ScheduleStore:
 
         # 填入时把当天的骨架一并定型：之后改 routine.md 不会让已排好的日子错位。
         plan.routine = [x for x in slots if x.note != CARRIED_NOTE]
+        plan.routine_removed = _merge_removed(
+            plan.routine_removed, [x for x in removed if x.note != CARRIED_NOTE]
+        )
         self.save(plan)
         self._sync_cross_day(date, normalized)
 

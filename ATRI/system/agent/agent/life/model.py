@@ -263,6 +263,8 @@ class DayPlan:
     date: str
     entries: list[ScheduleEntry] = field(default_factory=list)
     routine: list[ScheduleEntry] = field(default_factory=list)
+    routine_removed: list[ScheduleEntry] = field(default_factory=list)
+    """被填入整段盖掉、从而退出当天骨架的固定作息；删掉填入时据此还原。"""
     version: int = 1
     updated_at: float = 0.0
 
@@ -275,6 +277,10 @@ class DayPlan:
         }
         if self.routine:
             payload["routine"] = [entry.to_dict() for entry in self.routine]
+        if self.routine_removed:
+            payload["routine_removed"] = [
+                entry.to_dict() for entry in self.routine_removed
+            ]
         return payload
 
     def to_json(self) -> str:
@@ -294,6 +300,11 @@ class DayPlan:
             routine=[
                 ScheduleEntry.from_dict(item)
                 for item in (data.get("routine") or [])
+                if isinstance(item, dict)
+            ],
+            routine_removed=[
+                ScheduleEntry.from_dict(item)
+                for item in (data.get("routine_removed") or [])
                 if isinstance(item, dict)
             ],
         )

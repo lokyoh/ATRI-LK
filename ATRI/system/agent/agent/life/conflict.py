@@ -125,8 +125,14 @@ def resolve(
     slots: list[ScheduleEntry],
     now_min: int | None,
     frozen_extra: set[int] | None = None,
-) -> tuple[list[ScheduleEntry], list[ScheduleEntry], list[str], list[str]]:
-    """返回 (骨架, 成功放入的条目, 提示, 被跳过的条目原因)。
+) -> tuple[
+    list[ScheduleEntry],
+    list[ScheduleEntry],
+    list[str],
+    list[str],
+    list[ScheduleEntry],
+]:
+    """返回 (骨架, 成功放入的条目, 提示, 被跳过的条目原因, 被覆盖掉的骨架段)。
 
     按条目处理：哪条放不进去就只跳过哪条，其余照常放进今天。
     ``frozen_extra`` 是额外不许挪动的骨架下标（例如昨天跨零点的尾巴）。
@@ -135,6 +141,7 @@ def resolve(
     placed: list[ScheduleEntry] = []
     notes: list[str] = []
     skipped: list[str] = []
+    removed: list[ScheduleEntry] = []
     # 正在进行的骨架不许挪，只能让填入绕开它。
     frozen = {
         id(slot)
@@ -170,6 +177,7 @@ def resolve(
             # 填入把骨架整段盖住时让骨架退场，而不是把午饭挪到上午。
             if slot.start_min >= part.start_min and slot.end_min <= part.end_min:
                 skeleton.pop(hit)
+                removed.append(slot)
                 notes.append(
                     f"「{slot.activity}」已被 {entry_span(part)} 覆盖，当天不再单独安排"
                 )
@@ -205,4 +213,4 @@ def resolve(
     placed = _sweep(skeleton, placed, skipped)
     placed.sort(key=lambda item: item.start_min)
     skeleton.sort(key=lambda item: item.start_min)
-    return skeleton, placed, notes, skipped
+    return skeleton, placed, notes, skipped, removed

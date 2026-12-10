@@ -198,6 +198,22 @@ def test_fragment_budget_evicts_least_recently_used(llm_log, monkeypatch):
     assert module._dedup.ids
 
 
+def test_fragment_eviction_also_deletes_files(llm_log, monkeypatch):
+    """内存淘汰要连带删盘：正文只写 tail，片段留着就只涨不减。"""
+    module, _ = llm_log
+    module._reset_dedup_fragments()
+    monkeypatch.setattr(module, "DEDUP_MAX_FRAGMENTS", 2)
+
+    blocks = [f"{index} 号重复块。" * 40 for index in range(3)]
+    for block in blocks:
+        module._dedupe_repeated_blocks(block)
+    for block in blocks:
+        module._dedupe_repeated_blocks(block)
+
+    on_disk = {path.stem for path in module._dedup.cache_dir.glob("*.txt")}
+    assert on_disk == set(module._dedup.ids.values())
+
+
 def test_log_header_points_to_fragments_dir(llm_log):
     module, root = llm_log
     module.flush_llm_log()

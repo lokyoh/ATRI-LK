@@ -161,7 +161,10 @@ class LLMModel:
                     )
         if len(errors) == 1:
             raise errors[0]
-        raise ModelRequestError(f"所有 API 密钥请求失败：{errors[-1]}") from errors[-1]
+        raise ModelRequestError(
+            f"所有 API 密钥请求失败：{errors[-1]}",
+            status_code=getattr(errors[-1], "status_code", None),
+        ) from errors[-1]
 
     def _build_payload(self, messages: list[dict], cache_key: str | None) -> dict:
         """请求体。默认是 OpenAI 形状；子类按自家协议覆盖。"""

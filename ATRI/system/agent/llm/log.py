@@ -39,7 +39,7 @@ DEDUP_MIN_TAIL = 24
 """续写至少要比原块多这么多字，才值得拆成「引用 + 新增」"""
 
 DEDUP_MAX_FRAGMENTS = 128
-"""已写盘的片段上限；超出按最久未用淘汰（文件保留，引用仍可解析）"""
+"""已写盘的片段上限；超出按最久未用淘汰，对应 txt 一并删除（旧引用会失效）"""
 
 DEDUP_MAX_CHARS = 2_000_000
 """已写盘片段的文本内存上限"""
@@ -168,7 +168,8 @@ def _log_header() -> None:
         return
     _llm_logger.info(
         f"# 重复片段只写一次：[#fN] 表示 {_dedup.cache_dir.name}/fN.txt"
-        "（[续写 #fM ← #fN +K 字] 表示本块 = fN.txt 再接上列出的 K 个字）"
+        "（[续写 #fM ← #fN +K 字] 表示本块 = fN.txt 再接上列出的 K 个字；"
+        "超出保留上限的片段会被删除，旧引用随之失效）"
     )
 
 
@@ -302,7 +303,13 @@ class _FragmentStore:
             return False
         oldest = min(self.fragments, key=lambda item: self._used.get(item, 0))
         self.chars -= len(self.fragments.pop(oldest))
-        self.ids.pop(oldest, None)
+        name = self.ids.pop(oldest, None)
+        if name:
+            # 内存淘汰要连带删盘：正文只看得到 tail，片段留着就只涨不减。
+            try:
+                (self.cache_dir / f"{name}.txt").unlink(missing_ok=True)
+            except OSError as exc:
+                log.warning(f"删除 LLM 日志片段失败（磁盘可能已满）：{exc}")
         self._used.pop(oldest, None)
         for head, key in list(self.heads.items()):
             if key == oldest:

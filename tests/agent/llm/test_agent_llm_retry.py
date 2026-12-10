@@ -237,3 +237,25 @@ class TestManagerAggregate:
             manager.clear_all()
 
         assert "没有可用的模型" in str(exc_info.value)
+
+
+class TestMultiKey:
+    async def test_aggregate_keeps_status_code(self):
+        """多密钥全失败时，包装异常必须带状态码，否则 429/5xx 一次都不重试。"""
+
+        async def boom(model, content):
+            raise _http_error(503)
+
+        model = LLMModel(
+            name="g0",
+            model="g0",
+            endpoint="https://example.invalid/v1",
+            api_key=["k1", "k2"],
+            call_func=boom,
+        )
+
+        with pytest.raises(ModelRequestError) as exc_info:
+            await retry.call_with_retry(lambda: model.call("hi"))
+
+        assert exc_info.value.status_code == 503
+        assert retry.classify(exc_info.value) is retry.Kind.RETRYABLE

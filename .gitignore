@@ -3,6 +3,7 @@
 /nonebot_plugins.json
 /data/
 /ATRI-LK-plugin/
+/atrilk_plugin_*/
 /plugins/*
 __pycache__/
 /.idea/

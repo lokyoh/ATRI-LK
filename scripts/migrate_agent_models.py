@@ -3,7 +3,7 @@
 背景：Agent 不再兼容旧类型。``atri`` 已删除；``chat`` / ``tool`` /
 ``image`` / ``embedding`` / ``tts`` 仍供非 Agent 服务使用，但 Agent 不会
 再读它们。本脚本只**追加** atri 类型，不删除通用类型，避免影响
-``lkpet`` / ``trpg`` / ``feed``。
+``lkpet`` / ``feed`` 这类非 Agent 服务。
 
 默认只打印计划；确认后加 ``--apply`` 写入（写入前自动备份）。
 

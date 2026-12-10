@@ -78,4 +78,4 @@ jobs:
         run: poetry run ruff check .
 
       - name: Test
-        run: poetry run pytest -x -q --timeout=600 tests/core tests/webapi
+        run: poetry run pytest -x -q --timeout=600 tests

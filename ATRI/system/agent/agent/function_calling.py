@@ -6,7 +6,6 @@ from ATRI.exceptions import str_traceback
 
 from ..config import config
 from ..event import AgentEventBus
-from ..llm import llm_manager
 from ..utils import log
 from .function_permission import (
     FunctionScope,
@@ -15,28 +14,6 @@ from .function_permission import (
 )
 from .history import History
 from .sender import ChatSender
-
-#: 单个对话人「临时长期记忆」的条数上限（`remember` 写入时强制，先进先出）。
-#: 这份列表每轮整段进提示词，所以上限是成本约束，不只是整洁问题。
-USER_MEMORY_LIMIT = 11
-
-#: 亚托莉自我记忆的条数上限。
-SELF_MEMORY_LIMIT = 8
-
-#: 好感度的取值范围。写侧必须自己夹住：签到抽卡按 love/100 算概率，
-#: 越界会让下游恒真。
-LOVE_MIN = -1000
-LOVE_MAX = 1000
-
-
-def _resolve_account(user_id: str) -> str:
-    """解析到主账号；解析失败退回原值，不因为查不到就拒绝。"""
-    try:
-        from ATRI.system.lkapi.entity.user import user_manager
-
-        return str(user_manager.resolve_user_id(user_id) or user_id)
-    except Exception:
-        return str(user_id or "")
 
 
 class FunctionCallingArg:
@@ -125,13 +102,6 @@ class EnableCheck(BaseModel):
     """不可用原因，供 UI 灰显 tooltip 与排障使用"""
 
 
-def _embedding_optional() -> EnableCheck:
-    """没有向量模型也能用，只是退化成关键词检索。"""
-    if not llm_manager.has_slot("embedding"):
-        return EnableCheck(reason="未配置向量模型，使用关键词检索")
-    return EnableCheck()
-
-
 class FunctionCalling:
     function_name = ""
     aliases: ClassVar[tuple[str, ...]] = ()
@@ -200,33 +170,6 @@ def _plugin_enabled(function_name: str) -> bool:
     return function_plugin_manager.is_enabled(
         function_plugin_manager.owner_of_function(function_name)
     )
-
-
-def _as_bool(value) -> bool:
-    """参数可能是 bool，也可能是 "true"/"1"/"是"（模型输出是文本）。"""
-    if isinstance(value, bool):
-        return value
-    return str(value or "").strip().lower() in ("true", "1", "yes", "是")
-
-
-def _with_mention(text: str, target: str, mtype: int):
-    """把「@某人」拼到正文前面，返回该适配器的 ``Message``。"""
-    who = str(target or "").strip()
-    if not who:
-        return text
-    try:
-        if mtype == 1:
-            from nonebot.adapters.qq import Message as QQMsg
-            from nonebot.adapters.qq import MessageSegment as QQSegment
-
-            return QQMsg(QQSegment.mention_user(who)) + QQMsg(QQSegment.text(text))
-        from nonebot.adapters.onebot.v11 import Message as OMsg
-        from nonebot.adapters.onebot.v11 import MessageSegment as OSegment
-
-        return OMsg(OSegment.at(who)) + OMsg(OSegment.text(text))
-    except Exception as exc:
-        log.debug(f"构造 @{who} 失败，本条不加 @：{exc}")
-        return text
 
 
 def _plugin_rare(function_name: str) -> bool:

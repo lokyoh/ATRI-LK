@@ -7,18 +7,22 @@ from ATRI.utils.datetime import now
 from ...config import config
 from ...utils import log, request
 from ..function_calling import (
-    SELF_MEMORY_LIMIT,
-    USER_MEMORY_LIMIT,
     EnableCheck,
     FunctionCalling,
     FunctionCallingArg,
     FunctionCallingData,
-    _embedding_optional,
 )
 from ..function_permission import FunctionScope
+from ..function_shared import _embedding_optional
 from ..memory.manage import memory_manager
 from ..memory.persona import strip_timestamp, tag_emotion
 from ..user import add_self_memory, get_user_info, save_user_info
+
+USER_MEMORY_LIMIT = 11
+"""单个对话人「临时长期记忆」的条数上限，每轮整段进提示词。"""
+
+SELF_MEMORY_LIMIT = 8
+"""亚托莉自我记忆的条数上限。"""
 
 
 class SearchFunctionCalling(FunctionCalling):
@@ -131,19 +135,22 @@ class MemoryChangeFunctionCalling(FunctionCalling):
             )
         if unwanted:
             # 按内容删：模型看得见记忆正文，看不见列表下标。
-            kept = [
-                item
-                for item in user_info.memory
-                if unwanted not in strip_timestamp(item)
-            ]
-            removed = len(user_info.memory) - len(kept)
-            user_info.memory = kept
-            log.debug(f"用户 {data.sender_id} 删除记忆 {removed} 条：{unwanted}")
-            msg.append(
-                f"已忘记 {removed} 条"
-                if removed
-                else f"没有找到包含「{unwanted}」的记忆"
-            )
+            if len(unwanted) < 2:
+                msg.append("删除片段至少 2 个字，避免误删；这次没有删除")
+            else:
+                kept = [
+                    item
+                    for item in user_info.memory
+                    if unwanted not in strip_timestamp(item)
+                ]
+                removed = len(user_info.memory) - len(kept)
+                user_info.memory = kept
+                log.debug(f"用户 {data.sender_id} 删除记忆 {removed} 条：{unwanted}")
+                msg.append(
+                    f"已忘记 {removed} 条"
+                    if removed
+                    else f"没有找到包含「{unwanted}」的记忆"
+                )
         save_user_info(data.sender_id, user_info)
         return msg
 

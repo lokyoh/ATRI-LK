@@ -11,9 +11,9 @@ from ..function_calling import (
     FunctionCalling,
     FunctionCallingArg,
     FunctionCallingData,
-    _as_bool,
 )
 from ..function_permission import FunctionScope
+from ..function_shared import _as_bool
 
 
 class PlanFunctionCalling(FunctionCalling):

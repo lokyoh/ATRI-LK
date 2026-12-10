@@ -5,20 +5,21 @@ from typing import ClassVar
 from ...llm import llm_manager
 from ...utils import log
 from ..function_calling import (
-    LOVE_MAX,
-    LOVE_MIN,
     EnableCheck,
     FunctionCalling,
     FunctionCallingArg,
     FunctionCallingData,
-    _as_bool,
-    _resolve_account,
 )
 from ..function_permission import FunctionScope
+from ..function_shared import _as_bool, _resolve_account
 from ..state import feel
 from ..telemetry import telemetry
 from ..user import get_user_info, save_user_info
 from ..user_profile import UserProfile
+
+#: 好感度范围；写侧自己夹住，签到抽卡按 love/100 算概率，越界会让下游恒真。
+LOVE_MIN = -1000
+LOVE_MAX = 1000
 
 
 class LoveChangeFunctionCalling(FunctionCalling):

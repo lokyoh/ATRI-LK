@@ -14,10 +14,9 @@ from ..function_calling import (
     FunctionCallingArg,
     FunctionCallingData,
     FunctionCallingManager,
-    _as_bool,
-    _with_mention,
 )
 from ..function_permission import FunctionScope
+from ..function_shared import _as_bool, _with_mention
 from ..sender import ChatSender
 
 

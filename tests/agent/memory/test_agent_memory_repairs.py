@@ -83,6 +83,17 @@ def test_remember_delete_reports_miss():
     assert len(_memories(USER_A)) == 1
 
 
+def test_remember_delete_needs_two_chars():
+    """一个常见字匹配面太大，直接拒掉，避免一次清空。"""
+    _call("remember", sender_id=USER_A, mem="喜欢吃布丁")
+    _call("remember", sender_id=USER_A, mem="养了两只猫")
+
+    text = "".join(str(x) for x in _call("remember", sender_id=USER_A, **{"del": "的"}))
+
+    assert "至少 2 个字" in text
+    assert len(_memories(USER_A)) == 2
+
+
 def test_remember_delete_ignores_timestamp_prefix():
     """记忆正文带日期前缀与情绪标记，匹配要对「剥掉标记后的正文」做。"""
     _call("remember", sender_id=USER_A, mem="今天被夸了", emotion=0.8)

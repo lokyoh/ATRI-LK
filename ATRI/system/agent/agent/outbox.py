@@ -305,7 +305,7 @@ class ChatOutbox:
             await self._send_face(job, rendered.face)
 
     async def _send_text(self, job: ReplyJob, messages: list[str]) -> None:
-        from .function_calling import _with_mention
+        from .function_shared import _with_mention
 
         data = job.data
         sender = data.sender
@@ -417,7 +417,7 @@ class ChatOutbox:
             return
         payload = text
         if job.at:
-            from .function_calling import _with_mention
+            from .function_shared import _with_mention
 
             payload = _with_mention(text, data.mention_target, data.mtype)
         await sender.send(payload)

@@ -211,6 +211,7 @@ async def auth_preprocessor(
     event: Event, bot: Bot, matcher: Matcher, state: T_State
 ) -> None:
     """在事件进入 handler 前执行鉴权流水线。"""
+    started = time.perf_counter()
     config = auth_settings.get_settings()
     if not config.enabled:
         return
@@ -225,7 +226,6 @@ async def auth_preprocessor(
     withdraw.set_delay(0.0)
 
     snapshot = build_snapshot(event, bot, matcher)
-    started = time.perf_counter()
 
     def elapsed_ms() -> float:
         return (time.perf_counter() - started) * 1000

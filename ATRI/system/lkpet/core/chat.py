@@ -95,8 +95,9 @@ class PetChat:
             response = await llm_manager.call_model_by_type(
                 ModelType.GENERAL, prompt, "宠物-聊天", app_id="lkpet"
             )
-        except ModelRequestError as exc:
-            return f"调用模型时发生错误: {exc}"
+        except ModelRequestError:
+            # 这条文案直接发给群里的玩家，不能带异常原文。
+            return "我现在有点走神，等下再说吧"
 
         content = response.content
         self.history.add(ChatTurn(user=stamped, resp=content))

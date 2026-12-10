@@ -20,7 +20,7 @@ from ATRI.system.agent.agent.action_executor import (
 from ATRI.system.agent.agent.function_calling import FunctionCallingData
 
 
-def _item(name: str = "read", chat_id: str = "c1") -> _Prepared:
+def _item(name: str = "search", chat_id: str = "c1") -> _Prepared:
     data = FunctionCallingData("u1", chat_id, None, {}, None)
     return _Prepared(
         index=0,
@@ -95,6 +95,15 @@ class TestResultBounding:
 
         assert "已截断" in out
         assert "未能保存" in out
+
+    def test_read_result_is_not_spilled(self, agent_path):
+        """read 自己就能分页，别再落一份全文。"""
+        text = "一行内容\n" * (MAX_RESULT_CHARS // 2)
+        out = _bounded_result(_item("read", chat_id="c9"), text)
+
+        assert "已截断" in out
+        assert "start/end" in out
+        assert not list((agent_path / "chat" / "c9" / "tool").glob("*.txt"))
 
 
 class TestErrorDetail:

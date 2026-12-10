@@ -70,10 +70,15 @@ MAX_RESULT_CHARS = 4000
 
 RESULT_PREVIEW_CHARS = 800
 
+#: 这些工具的返回值本身支持分页读取，截断后提示分页即可，不必再落一份全文。
+PAGED_FUNCTIONS = frozenset({"read"})
+
 #: 异常回填里保留的字符上限，超出的截图无意义且会灌满上下文。
 MAX_ERROR_CHARS = 200
 
 _PATH_RE = re.compile(r"[A-Za-z]:\\[^\s，,；;]*|/(?:home|Users)/[^\s，,；;]*")
+_SECRET_RE = re.compile(r"sk-[A-Za-z0-9_\-]{8,}|Bearer\s+[A-Za-z0-9._\-]+")
+_QUERY_SECRET_RE = re.compile(r"([?&](?:key|token)=)[^&\s]+")
 
 
 @dataclass
@@ -114,7 +119,9 @@ def _collapse(text: Any, limit: int) -> str:
 
 
 def _error_detail(result: CallResult) -> str:
-    text = _PATH_RE.sub("<路径>", _collapse(result.error, MAX_ERROR_CHARS))
+    text = _collapse(result.error, MAX_ERROR_CHARS)
+    text = _SECRET_RE.sub("<凭据>", _PATH_RE.sub("<路径>", text))
+    text = _QUERY_SECRET_RE.sub(r"\1<凭据>", text)
     if result.error_type:
         return f"{result.error_type}: {text}" if text else result.error_type
     return text or "未知错误"
@@ -143,6 +150,11 @@ def _bounded_result(item: _Prepared, value: Any) -> str:
     if len(text) <= MAX_RESULT_CHARS:
         return text
     head = text[:RESULT_PREVIEW_CHARS]
+    if item.name in PAGED_FUNCTIONS:
+        return (
+            f"{head}…（已截断，共 {len(text)} 字；"
+            "用 read 的 start/end 分页读取剩余部分）"
+        )
     path = _spill_result(item, text)
     if path is None:
         return f"{head}…（已截断，共 {len(text)} 字，全文未能保存）"

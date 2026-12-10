@@ -204,9 +204,9 @@ def test_empty_sender_id_sends_plain_text():
 
 def test_mention_failure_does_not_block_sending(monkeypatch):
     """@ 构造失败也要把话发出去——@ 是锦上添花，不能因此丢消息。"""
-    from ATRI.system.agent.agent import function_calling as fc
+    from ATRI.system.agent.agent import function_shared
 
-    monkeypatch.setattr(fc, "_with_mention", lambda text, who, mtype: text)
+    monkeypatch.setattr(function_shared, "_with_mention", lambda text, who, mtype: text)
 
     sender, _ = _send_text("你好", at=True, mtype=1, sender_id=UID)
 

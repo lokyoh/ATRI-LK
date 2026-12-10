@@ -53,6 +53,21 @@
   - `插件商店`拆`data_source.py`为按职责划分的模块(installer/state/entries/meta/fetch/deps/updates/transaction/runtime/index/paths/verify);适配版本以仓库远端`meta.yml`为准,远端取不到时退回本地再退回索引
   - `插件商店`安装事务化:备份 + 三态回滚、进度上报、文件校验;索引落盘缓存,断网启动仍有内容
   - `钓鱼`收线写入服务消息短摘要(鱼名、品质、长度、是否破纪录)
+- Patch3:
+  - `Agent`日程:窗口裁剪前置到冲突求解之前,窗口外的条目不再改写当天骨架;被填入整段覆盖的固定作息落盘(新增 `routine_removed`),删掉填入时自动还原;自动返程不再写到所选时间段之外;只给 `start` 时的替换范围按裁剪后条目推导
+  - `Agent`日程埋点:`plan`/`go` 改为「完全成功」判定,新增 `skipped` 字段,WebAPI 部分成功时把跳过原因放进 `warning`
+  - `Agent`工具回填:超长结果里 `read` 只提示用 `start`/`end` 分页,不再另存全文;失败回填对路径、`sk-` 开头密钥、`Bearer` 与 URL 里的 key/token 一律打码
+  - `Agent`LLM:重试按错误分类(可重试/鉴权/致命),多密钥全部失败时包装异常保留状态码;去重日志片段随内存淘汰一并删盘,磁盘占用收敛到上限
+  - `Agent`记忆:按内容删除至少要 2 个字,避免 `del="的"` 一次清空
+  - `Agent`鉴权:trace 记录 `duration_ms`,计时含 `build_snapshot` 到 `is_master_user` 的最贵一步
+  - `Agent`结构:新增 `adapter/view.py` 收口 19 处事件字段判断;31 个功能类拆进 `functions` 包;共用 helper 与域常量移出 `function_calling.py`;新增注册清单完整性断言
+  - `WebAPI`异常出口:`LookupError` 不再伪装 404,配置校验改 422,信封补 `detail`;日程部分成功返回 `warning`
+  - `备份`新增 `manifest.json`(文件清单、大小、sha256)与 `verify_backup` 校验,清单外文件、缺失文件、校验和不符都会报出;写入改分块计算,清单生成失败降级为不带清单
+  - `帮助`修正群号取成用户号的问题,OneBot 端「按群禁用服务」恢复生效,HTML 帮助缓存键按群区分
+  - `图库`修复群图库权限恒为假,群主、群管理与白名单用户恢复可用
+  - `宠物`模型调用失败不再把异常原文发给玩家
+  - `插件商店`缓存判定与 `state` 统一口径;反斜杠路径在 Linux 上也能转成模块名
+  - `ATRI`CI:Python 固定 3.12、runner 锁 `ubuntu-24.04` 并预装 chromium、门禁改跑全部入库用例;补各插件修改号
 
 ## Oct 14, 2026
 

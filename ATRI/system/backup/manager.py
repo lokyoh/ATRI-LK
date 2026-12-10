@@ -5,7 +5,9 @@ import os
 import shutil
 import sqlite3
 import tempfile
+import uuid
 import zipfile
+from dataclasses import dataclass
 from pathlib import Path
 
 from ATRI.log import log
@@ -19,6 +21,16 @@ MANIFEST_VERSION = 1
 
 SCHEMA_VERSION = 1
 """备份内容的布局版本；数据结构变更时递增。"""
+
+
+@dataclass(frozen=True)
+class BackupCheck:
+    """一次备份可恢复性检查的结果。"""
+
+    ok: bool
+    manifest: dict | None = None
+    problem: str = ""
+
 
 DEFAULT_DIRECTORIES = ["data"]
 
@@ -76,6 +88,56 @@ class BackupManager:
             ),
             key=lambda path: path.name,
         )
+
+    @staticmethod
+    def read_manifest(path: Path | str) -> dict | None:
+        """读备份根目录的清单；旧备份或坏文件返回 None。"""
+        try:
+            with zipfile.ZipFile(Path(path)) as archive:
+                if MANIFEST_NAME not in archive.namelist():
+                    return None
+                payload = json.loads(archive.read(MANIFEST_NAME))
+        except (OSError, ValueError, zipfile.BadZipFile):
+            return None
+        return payload if isinstance(payload, dict) else None
+
+    @staticmethod
+    def _member_digest(archive: zipfile.ZipFile, name: str) -> tuple[int, str]:
+        digest = hashlib.sha256()
+        size = 0
+        with archive.open(name) as handle:
+            for chunk in iter(lambda: handle.read(1 << 20), b""):
+                digest.update(chunk)
+                size += len(chunk)
+        return size, digest.hexdigest()
+
+    def verify_backup(self, path: Path | str) -> BackupCheck:
+        """按 manifest 校验内容；旧备份没有清单时按「可用但未校验」处理。"""
+        try:
+            with zipfile.ZipFile(Path(path)) as archive:
+                names = set(archive.namelist())
+                if MANIFEST_NAME not in names:
+                    return BackupCheck(True, None, "旧备份没有 manifest，内容未经校验")
+                manifest = json.loads(archive.read(MANIFEST_NAME))
+                listed = {
+                    item["path"]: item
+                    for item in (manifest.get("files") or [])
+                    if isinstance(item, dict) and item.get("path")
+                }
+                extra = names - set(listed) - {MANIFEST_NAME}
+                if extra:
+                    return BackupCheck(
+                        False, manifest, f"清单外的文件：{sorted(extra)[:3]}"
+                    )
+                for name, entry in listed.items():
+                    if name not in names:
+                        return BackupCheck(False, manifest, f"清单里的文件缺失：{name}")
+                    size, digest = self._member_digest(archive, name)
+                    if size != entry.get("size") or digest != entry.get("sha256"):
+                        return BackupCheck(False, manifest, f"校验和不符：{name}")
+        except (OSError, ValueError, KeyError, TypeError, zipfile.BadZipFile) as exc:
+            return BackupCheck(False, None, f"读取备份失败：{exc}")
+        return BackupCheck(True, manifest)
 
     async def create_backup(self) -> Path:
         """创建一份备份，返回 zip 路径。"""
@@ -155,6 +217,16 @@ class BackupManager:
                 except OSError as e:
                     log.warning(f"备份文件 {item} 失败：{e}")
 
+    @staticmethod
+    def _digest(path: Path) -> tuple[int, str]:
+        digest = hashlib.sha256()
+        size = 0
+        with path.open("rb") as handle:
+            for chunk in iter(lambda: handle.read(1 << 20), b""):
+                digest.update(chunk)
+                size += len(chunk)
+        return size, digest.hexdigest()
+
     def _manifest(self, staging: Path) -> dict:
         from ATRI import __sub_version__, __version__
         from ATRI.utils.datetime import now
@@ -163,12 +235,12 @@ class BackupManager:
         for item in sorted(staging.rglob("*")):
             if not item.is_file():
                 continue
-            payload = item.read_bytes()
+            size, digest = self._digest(item)
             files.append(
                 {
                     "path": item.relative_to(staging).as_posix(),
-                    "size": len(payload),
-                    "sha256": hashlib.sha256(payload).hexdigest(),
+                    "size": size,
+                    "sha256": digest,
                 }
             )
         return {
@@ -181,11 +253,18 @@ class BackupManager:
         }
 
     def _zip(self, staging: Path, final: Path) -> None:
-        manifest = json.dumps(self._manifest(staging), ensure_ascii=False, indent=2)
-        tmp = final.with_suffix(final.suffix + ".tmp")
+        try:
+            manifest = json.dumps(self._manifest(staging), ensure_ascii=False, indent=2)
+        except Exception as exc:
+            # 清单是附加信息：生成失败不能把整份备份废掉。
+            log.warning(f"生成备份清单失败，本次不带 manifest：{exc}")
+            manifest = None
+        # tmp 带随机后缀：同一秒内两次备份不会写同一个临时文件
+        tmp = final.with_suffix(f"{final.suffix}.{uuid.uuid4().hex[:8]}.tmp")
         try:
             with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as archive:
-                archive.writestr(MANIFEST_NAME, manifest)
+                if manifest is not None:
+                    archive.writestr(MANIFEST_NAME, manifest)
                 for item in sorted(staging.rglob("*")):
                     if item.is_file():
                         archive.write(item, item.relative_to(staging).as_posix())

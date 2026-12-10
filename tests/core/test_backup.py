@@ -100,6 +100,23 @@ async def test_backup_skips_credentials_and_logs(tmp_path):
     assert not any(name.startswith("data/logs/") for name in names)
 
 
+async def test_manifest_failure_still_produces_backup(tmp_path, monkeypatch):
+    """清单是附加信息：生成失败不能把整份备份废掉。"""
+    from ATRI.system.backup.manager import MANIFEST_NAME, BackupManager
+
+    _write(tmp_path / "data" / "config" / "bot.json", "{}")
+
+    def boom(self, staging):
+        raise OSError("清单生成失败")
+
+    monkeypatch.setattr(BackupManager, "_manifest", boom)
+    zip_path = await _backup(tmp_path)
+
+    assert zip_path.is_file()
+    assert MANIFEST_NAME not in _names(zip_path)
+    assert "data/config/bot.json" in _names(zip_path)
+
+
 async def test_backup_skips_temp_and_target_dirs(tmp_path):
     _write(tmp_path / "data" / "config" / "keep.json")
     _write(tmp_path / "data" / "temp" / "scratch.txt")
@@ -164,6 +181,71 @@ async def test_backup_writes_manifest(tmp_path):
     assert manifest["schema_version"] >= 1
     assert manifest["atri_version"]
     assert "T" in manifest["created_at"]
+
+
+# ------------------------------------------------------------ 校验
+
+
+async def test_verify_backup_passes_on_fresh(tmp_path):
+    _write(tmp_path / "data" / "config" / "bot.json", "{}")
+
+    zip_path = await _backup(tmp_path)
+    manager = _manager(tmp_path)
+
+    check = manager.verify_backup(zip_path)
+    assert check.ok is True
+    assert check.manifest["file_count"] == 1
+    assert check.problem == ""
+    assert manager.read_manifest(zip_path)["file_count"] == 1
+
+
+async def test_verify_backup_detects_tampering(tmp_path):
+    from ATRI.system.backup.manager import MANIFEST_NAME
+
+    _write(tmp_path / "data" / "config" / "bot.json", "{}")
+    zip_path = await _backup(tmp_path)
+
+    with zipfile.ZipFile(zip_path) as archive:
+        members = {name: archive.read(name) for name in archive.namelist()}
+    members["data/config/bot.json"] = b'{"hacked": true}'
+    with zipfile.ZipFile(zip_path, "w") as archive:
+        for name, payload in members.items():
+            archive.writestr(name, payload)
+    assert MANIFEST_NAME in members
+
+    check = _manager(tmp_path).verify_backup(zip_path)
+    assert check.ok is False
+    assert "校验和不符" in check.problem
+
+
+async def test_verify_backup_flags_extra_member(tmp_path):
+    _write(tmp_path / "data" / "config" / "bot.json", "{}")
+    zip_path = await _backup(tmp_path)
+
+    with zipfile.ZipFile(zip_path) as archive:
+        members = {name: archive.read(name) for name in archive.namelist()}
+    members["data/config/evil.json"] = b"{}"
+    with zipfile.ZipFile(zip_path, "w") as archive:
+        for name, payload in members.items():
+            archive.writestr(name, payload)
+
+    check = _manager(tmp_path).verify_backup(zip_path)
+    assert check.ok is False
+    assert "清单外" in check.problem
+
+
+async def test_verify_backup_allows_legacy_without_manifest(tmp_path):
+    legacy = tmp_path / "legacy.zip"
+    with zipfile.ZipFile(legacy, "w") as archive:
+        archive.writestr("data/config/bot.json", "{}")
+
+    manager = _manager(tmp_path)
+    check = manager.verify_backup(legacy)
+
+    assert check.ok is True
+    assert check.manifest is None
+    assert "manifest" in check.problem
+    assert manager.read_manifest(legacy) is None
 
 
 # ------------------------------------------------------------ 轮转

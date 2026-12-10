@@ -123,5 +123,3 @@ def test_start_only_window_ends_at_last_filled_entry(tmp_path):
     assert "更晚的旧安排" in activities, "窗口之外的旧安排不该被清掉"
     assert "太早" not in activities
     assert any("超出指定范围" in item for item in result.skipped)
-
-

@@ -8,7 +8,7 @@ QQ = 1
 
 
 def mtype(event: Event | None) -> int:
-    """0 = OneBot v11，1 = QQ 官方，与 ATRIMessage 的约定一致。"""
+    """0 = OneBot v11，1 = QQ 官方；QQ 的非消息事件也按 0 处理。"""
     return QQ if isinstance(event, QQMessageEvent) else ONEBOT
 
 

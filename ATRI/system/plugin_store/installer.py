@@ -125,7 +125,9 @@ async def install_entry(cls, plugin_name: str, entry: PluginEntry, load: bool):
                 raise PluginError(
                     f"安装插件 {plugin_name} 失败：未返回有效插件路径 {path}"
                 )
-            nonebot.load_plugin(path_to_module_name(Path(path)))
+            # 两种分隔符都吃：反斜杠在 Linux 上不是路径分隔符，先归一
+            module = path_to_module_name(Path(str(path).replace("\\", "/")))
+            nonebot.load_plugin(module)
         return
     res_list = entry.res
     target = entry.target_path

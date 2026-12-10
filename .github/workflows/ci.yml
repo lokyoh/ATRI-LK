@@ -27,8 +27,13 @@ jobs:
         with:
           python-version: "3.12"
 
+      # --python 不能省：runner 自带的 python3 已是 3.14，poetry 若跑在它上面，
+      # 构建 sdist 时的 PEP 517 环境就是 3.14，pyo3 0.22 会拒绝编译
       - name: Install Poetry
-        run: pipx install poetry==2.1.3
+        run: |
+          pipx install --python python3.12 poetry==2.1.3
+          poetry --version
+          poetry debug info
 
       - name: Cache Poetry
         uses: actions/cache@v4
@@ -39,7 +44,10 @@ jobs:
             poetry-${{ runner.os }}-
 
       - name: Install dependencies
-        run: poetry install --no-root
+        run: |
+          poetry env use python3.12
+          poetry install --no-root
+          poetry run python -c "import sys; assert sys.version_info[:2] == (3, 12), sys.version; print('interpreter', sys.version)"
 
       # ruff / pytest 都不在 Poetry 依赖里，装进同一个虚拟环境
       - name: Install lint and test tools

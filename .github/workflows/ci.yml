@@ -13,7 +13,8 @@ concurrency:
 
 jobs:
   check:
-    runs-on: ubuntu-latest
+    # 不能用 ubuntu-latest：镜像已到 26.04，Playwright 1.53 不支持，启动期装不了 chromium
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
       contents: read
@@ -53,6 +54,10 @@ jobs:
       - name: Install lint and test tools
         run: poetry run pip install ruff==0.12.7 pytest pytest-asyncio nonebug pytest-timeout
 
+      # 启动钩子会 init 浏览器；不预装的话 ATRI 会自己下载，失败就直接 abort 启动
+      - name: Install Playwright chromium
+        run: poetry run playwright install --with-deps chromium
+
       # 首启会走交互式向导，CI 里必须先落一份配置
       - name: Generate config.yml
         run: |
@@ -86,4 +91,5 @@ jobs:
         run: poetry run ruff check .
 
       - name: Test
+        timeout-minutes: 12
         run: poetry run pytest -x -q --timeout=600 tests

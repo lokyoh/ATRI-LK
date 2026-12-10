@@ -339,7 +339,11 @@ async def _(payload: FillPlanModel) -> Result[LifeSnapshot]:
         message = result.message
         if issues:
             message += "\n- 跳过：" + "；".join(issues)
-        return Result.ok(_snapshot(target), message)
+        response = Result.ok(_snapshot(target), message)
+        if result.skipped:
+            # 部分成功：仍回 200，但把跳过的条目放进 warning，别让前端当成全成功
+            response.warning = "；".join(result.skipped)[:200]
+        return response
     except Exception as e:
         log.error(f"{router.prefix}/fill_life_plan 调用错误:{str_traceback(e)}")
         return Result.fail(f"发生了一点错误捏 {type(e)}: {e}")

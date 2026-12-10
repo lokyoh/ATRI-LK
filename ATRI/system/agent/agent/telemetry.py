@@ -261,6 +261,7 @@ class Telemetry:
         duration: float | None = None,
         count: int = 0,
         detail: str = "",
+        skipped: int = 0,
     ) -> None:
         """生活系统动作：``plan`` / ``outfit`` / ``go``。
 
@@ -272,6 +273,7 @@ class Telemetry:
             ok=ok,
             duration=round(float(duration), 3) if duration is not None else None,
             count=count,
+            skipped=skipped or None,
             detail=detail or None,
         )
 

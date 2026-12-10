@@ -94,9 +94,10 @@ class LifeSystem:
         )
         telemetry.life(
             action="plan",
-            ok=result.ok,
+            ok=result.ok and not result.skipped,
             duration=time.perf_counter() - started,
             count=len(result.entries),
+            skipped=len(result.skipped),
             detail=result.message[:200],
         )
         return result
@@ -125,9 +126,10 @@ class LifeSystem:
         result = self.schedules.go(place, minutes, moment=moment)
         telemetry.life(
             action="go",
-            ok=result.ok,
+            ok=result.ok and not result.skipped,
             duration=time.perf_counter() - started,
             count=len(result.entries),
+            skipped=len(result.skipped),
             detail=result.message[:200],
         )
         return result

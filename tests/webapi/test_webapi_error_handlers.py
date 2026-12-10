@@ -49,8 +49,14 @@ class TestRegistration:
 
         assert app.exception_handlers[ConfigValidationError]
         assert app.exception_handlers[ServiceNotFoundError]
-        assert app.exception_handlers[LookupError]
         assert app.exception_handlers[Exception]
+
+    def test_lookup_error_not_registered(self):
+        """IndexError/KeyError 一样走 500：越界是 bug，不该伪装成 404。"""
+        app = FastAPI()
+        _errors().install_error_handlers(app)
+
+        assert LookupError not in app.exception_handlers
 
     def test_http_exception_left_alone(self):
         """401/403 仍由 FastAPI 自己的 handler 出，不能被改成业务信封。"""
@@ -75,7 +81,7 @@ class TestRegistration:
 class TestDispatch:
     """真的走一遍 Starlette 的分发，确认 handler 会被挑中。"""
 
-    def test_config_validation_400_through_app(self):
+    def test_config_validation_422_through_app(self):
         from fastapi.testclient import TestClient
 
         from ATRI.configs.plugin_config import ConfigValidationError
@@ -90,13 +96,14 @@ class TestDispatch:
         client = TestClient(app, raise_server_exceptions=False)
         response = client.get("/boom")
 
-        assert response.status_code == 400
+        assert response.status_code == 422
         assert response.json() == {
             "suc": False,
-            "code": 400,
+            "code": 422,
             "info": "坏配置",
             "warning": None,
             "data": None,
+            "detail": "坏配置",
         }
 
     def test_unexpected_500_through_app(self):
@@ -114,8 +121,9 @@ class TestDispatch:
 
         assert response.status_code == 500
         assert response.json()["info"] == "服务器内部错误"
+        assert response.json()["detail"] == "服务器内部错误"
 
-    def test_index_error_404_through_app(self):
+    def test_index_error_is_500_through_app(self):
         from fastapi.testclient import TestClient
 
         app = FastAPI()
@@ -128,23 +136,24 @@ class TestDispatch:
         client = TestClient(app, raise_server_exceptions=False)
         response = client.get("/boom")
 
-        assert response.status_code == 404
-        assert response.json()["code"] == 404
+        assert response.status_code == 500
+        assert response.json()["code"] == 500
 
 
 class TestHandlers:
-    async def test_config_validation_is_400(self):
+    async def test_config_validation_is_422(self):
         from ATRI.configs.plugin_config import ConfigValidationError
 
         exc = ConfigValidationError(["端口必须是整数", "时区不存在"])
         response = await _errors().handle_config_validation(_request(), exc)
 
         body = _body(response)
-        assert response.status_code == 400
+        assert response.status_code == 422
         assert body["suc"] is False
-        assert body["code"] == 400
+        assert body["code"] == 422
         assert "端口必须是整数" in body["info"]
         assert "时区不存在" in body["info"]
+        assert body["detail"] == body["info"]
 
     async def test_service_not_found_is_404(self):
         from ATRI.exceptions import ServiceNotFoundError
@@ -157,19 +166,7 @@ class TestHandlers:
         assert response.status_code == 404
         assert body["code"] == 404
         assert "没有这个服务" in body["info"]
-
-    async def test_index_error_is_404(self):
-        response = await _errors().handle_lookup(_request(), IndexError("下标越界"))
-
-        assert response.status_code == 404
-        assert "下标越界" in _body(response)["info"]
-
-    async def test_key_error_stays_500(self):
-        """KeyError 也是 LookupError，但那是 bug，不该被当成 404。"""
-        response = await _errors().handle_lookup(_request(), KeyError("boom"))
-
-        assert response.status_code == 500
-        assert _body(response)["code"] == 500
+        assert "没有这个服务" in body["detail"]
 
     async def test_unexpected_is_500(self):
         response = await _errors().handle_unexpected(_request(), ValueError("炸了"))
@@ -182,4 +179,5 @@ class TestHandlers:
             "info": "服务器内部错误",
             "warning": None,
             "data": None,
+            "detail": "服务器内部错误",
         }

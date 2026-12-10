@@ -464,7 +464,7 @@ class Helper:
             "owner",
         ]:
             level = 1
-        group_id = view.user_id(event) if view.is_group(event) else ""
+        group_id = view.group_id(event)
         # 轻量缓存键：不依赖完整服务数据
         signature_data = json.dumps(
             {

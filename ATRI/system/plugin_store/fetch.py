@@ -20,8 +20,9 @@ async def repo_tree(cls) -> dict[str, str]:
     cached = state._tree_cache.get("tree")
     if cached is not None:
         stamped, tree = cached
-        if time.time() - stamped <= state.TREE_CACHE_TTL:
+        if time.time() - stamped < state.TREE_CACHE_TTL:
             return tree
+        state._tree_cache.pop("tree", None)
     data = await request.get(state.TREES_URL, timeout=state.INDEX_TIMEOUT)
     if data.status_code != 200:
         raise PluginError(f"拉取仓库文件清单失败，状态码：{data.status_code}")

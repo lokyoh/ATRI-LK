@@ -267,6 +267,19 @@ async def test_rotation_keeps_newest(tmp_path):
     assert not (target / f"{BACKUP_PREFIX}20240101-000000.zip").exists()
 
 
+async def test_same_second_backups_are_ordered_and_all_kept(tmp_path):
+    manager = _manager(tmp_path, keep=2)
+
+    first = await manager.create_backup()
+    second = await manager.create_backup()
+
+    backups = manager.list_backups()
+    # 名字顺序就是创建顺序：同一秒内不能靠「删掉重名再复用」来生成名字
+    assert backups == sorted(backups)
+    assert backups[-1] == second
+    assert first.is_file() and second.is_file()
+
+
 async def test_keep_zero_disables_rotation(tmp_path):
     from ATRI.system.backup.manager import BACKUP_PREFIX
 

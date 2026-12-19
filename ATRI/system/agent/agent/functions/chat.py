@@ -1,5 +1,3 @@
-"""发送与调用类功能：说话、逐字发送、卡片、模型调用、表情。"""
-
 from pathlib import Path
 from typing import ClassVar
 
@@ -17,7 +15,7 @@ from ..function_calling import (
 )
 from ..function_permission import FunctionScope
 from ..function_shared import _as_bool, _with_mention
-from ..sender import ChatSender
+from ..sender import ChatSender, is_sent
 
 
 class SendMessageFunctionCalling(FunctionCalling):
@@ -82,7 +80,7 @@ class SendMessageFunctionCalling(FunctionCalling):
         正常链路由 `ChatOutbox` 渲染后发送；只有绕过 Outbox 的旧调用
         （测试 / 插件直接调用）才走这里：把 intent 清洗后当最终文本发。
         """
-        from ..reply_pipeline import MAX_MESSAGES, sanitize, split
+        from ..reply_pipeline import pack_messages, sanitize, split
 
         intent = str(data.data.get("intent") or "").strip()
         current_history = data.current_history
@@ -90,25 +88,24 @@ class SendMessageFunctionCalling(FunctionCalling):
             raise RuntimeError("发送消息时缺少关联的聊天历史")
         if not intent:
             return None
-        count = data.data.get("count") or 1
-        try:
-            count = max(1, min(MAX_MESSAGES, int(count)))
-        except (TypeError, ValueError):
-            count = 1
-        # 不传 max_chars：由 reply_pipeline 读 `reply_max_chars` 配置，
-        # 这条降级路径才会和正常链路一样跟随 WebUI 改动。
-        messages = split(sanitize(intent))[:count]
+        # count 只作软上限：先按单条上限切分，再由 pack_messages 压进硬上限，
+        # 余下内容并入末条并标记省略，绝不直接丢尾。
+        messages = pack_messages(split(sanitize(intent)))
         if not messages:
             return None
-        if _as_bool(data.data.get("at")):
-            payload = _with_mention(messages[0], data.mention_target, data.mtype)
-        else:
-            payload = messages[0]
-        try:
-            await data.sender.send(payload)
-        except Exception:
-            return "发送失败,请勿再次尝试"
-        current_history.add_response(messages[0])
+        at_first = _as_bool(data.data.get("at"))
+        for index, message in enumerate(messages):
+            if index == 0 and at_first:
+                payload = _with_mention(message, data.mention_target, data.mtype)
+            else:
+                payload = message
+            try:
+                result = await data.sender.send(payload)
+            except Exception:
+                return "发送失败,请勿再次尝试"
+            if not is_sent(result):
+                return "发送失败,请勿再次尝试"
+            current_history.add_response(message)
         return None
 
 
@@ -145,8 +142,10 @@ class SayExactFunctionCalling(FunctionCalling):
             return None
         # 逐字发送唯一允许的清洗只有去代码围栏，不做说话人/动作清洗
         try:
-            await data.sender.send(text)
+            result = await data.sender.send(text)
         except Exception:
+            return "发送失败,请勿再次尝试"
+        if not is_sent(result):
             return "发送失败,请勿再次尝试"
         current_history.add_response(sanitize(text) or text)
         return None
@@ -289,9 +288,11 @@ class SendMdMessageFunctionCalling(FunctionCalling):
         if not parsed["body"]:
             return None
         try:
-            md_file = await send_markdown_document(data, parsed)
+            md_file, result = await send_markdown_document(data, parsed)
         except Exception as e:
             log.warning(f"MD发送发生错误:{str_traceback(e)}")
+            return "发送失败,请勿再次尝试"
+        if not is_sent(result):
             return "发送失败,请勿再次尝试"
         current_history.add_response(f"[md:{md_file}]")
         return None

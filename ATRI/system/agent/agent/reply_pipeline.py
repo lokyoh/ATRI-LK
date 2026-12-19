@@ -221,6 +221,48 @@ def _looks_like_meta(text: str) -> bool:
     return any(marker in body for marker in _META_MARKERS)
 
 
+#: 内容超出硬上限时附加在末条的省略提示
+TRUNCATE_NOTICE = "…（内容过长，已省略）"
+
+_TRUNCATED_TOTAL = 0
+"""本进程内回复因超出条数 / 长度上限被截断的次数（埋点用）"""
+
+
+def reply_truncated_count() -> int:
+    """返回本进程内被截断的回复次数，供监控与用例读取。"""
+    return _TRUNCATED_TOTAL
+
+
+def _mark_truncated(dropped: int) -> None:
+    global _TRUNCATED_TOTAL
+    _TRUNCATED_TOTAL += 1
+    try:
+        from ATRI.log import log
+
+        log.debug(f"回复超出条数上限，已省略约 {dropped} 字")
+    except Exception:
+        pass
+
+
+def pack_messages(parts: list[str]) -> list[str]:
+    """把分条结果压进 ``MAX_MESSAGES`` 条硬上限。
+
+    ``count`` 只是软上限：内容确实需要更多条时可以超过它，但绝不丢尾。
+    真的塞不下时，余下内容并入末条；末条仍超长就截到单条上限并加省略提示。
+    """
+    parts = [part for part in parts if part]
+    if len(parts) <= MAX_MESSAGES:
+        return parts
+    per_msg = _reply_max_chars()
+    tail = "".join(parts[MAX_MESSAGES - 1 :])
+    kept = tail
+    if len(tail) > per_msg:
+        keep = max(1, per_msg - len(TRUNCATE_NOTICE))
+        kept = tail[:keep].rstrip() + TRUNCATE_NOTICE
+    _mark_truncated(len(tail) - len(kept))
+    return [*parts[: MAX_MESSAGES - 1], kept]
+
+
 def parse_messages(raw: str, fallback: str, count: int = 1) -> list[str]:
     """解析 Chat 模型的 text 输出，返回清洗后的 1-3 条。
 
@@ -228,6 +270,9 @@ def parse_messages(raw: str, fallback: str, count: int = 1) -> list[str]:
     是「好的，我来表达…」「抱歉，我无法…」这类解释。后者发出去就是事故，
     所以非 JSON 路径要过一遍 :func:`_looks_like_meta`：像解释就丢弃，
     退回 intent 兜底。
+
+    ``count`` 是软上限：内容需要时可以超过它，但不超过 :data:`MAX_MESSAGES`；
+    仍塞不下时末条会带省略提示，不再直接丢尾。
     """
     limit = max(1, min(MAX_MESSAGES, int(count or 1)))
     fallback_body = sanitize(fallback)
@@ -258,12 +303,9 @@ def parse_messages(raw: str, fallback: str, count: int = 1) -> list[str]:
     final: list[str] = []
     for item in cleaned:
         final.extend(split(item))
-    if len(final) > limit:
-        final = [*final[: limit - 1], "".join(final[limit - 1 :])]
-        final = split(final[-1])
-    final = [item for item in final if item][:limit]
+    final = pack_messages(final)
     if not final and fallback_body:
-        final = split(fallback_body)[:limit]
+        final = pack_messages(split(fallback_body))
     return final
 
 

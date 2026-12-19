@@ -181,6 +181,24 @@ class AgentConfig(PluginConfig):
         "包含Agent自己发送的消息,提高此值可使Agent获取更多历史聊天,但也会消耗更多Token,默认值30",
         min=10,
     )
+    context_budget_tokens = Field(
+        int,
+        8000,
+        "上下文 Token 预算",
+        "聊天历史注入提示词前的 token 估算上限。超出时较早的消息会压成摘要，"
+        "最近 15% 预算保留原文。默认值8000",
+        min=1000,
+        max=200000,
+    )
+    context_summary_timeout = Field(
+        int,
+        8,
+        "上下文摘要超时（秒）",
+        "压缩历史时调用总结模型的超时。超时或失败会退化为省略标记，"
+        "不会阻断本轮聊天。默认值8",
+        min=1,
+        max=60,
+    )
     max_service_notices = Field(
         int,
         6,
@@ -262,6 +280,14 @@ class AgentConfig(PluginConfig):
         min=0.0,
         max=2.0,
     )
+    quote_on_reply = Field(
+        bool,
+        False,
+        "引用回复",
+        "开启后，回复群消息时第一条输出会带上引用（仅 OneBot）。"
+        "引用只挂一次，后续分条保持普通消息；QQ 官方通道不支持引用，开启也不生效。"
+        "默认关闭，避免每条回复都占一层引用",
+    )
     chat_parallel_render = Field(
         bool,
         False,
@@ -276,6 +302,28 @@ class AgentConfig(PluginConfig):
         "并行渲染同时进行的条数上限（1-3）。关闭并行渲染时该值不生效",
         min=1,
         max=3,
+    )
+    outbound_banned_words = Field(
+        list,
+        [],
+        "出站违禁词",
+        "发送前检查：命中任意一个词就把整条消息替换为「违禁词兜底文案」。"
+        "检查发生在 @ 与插件装饰器之前，命中会写进当前消息的 trace。"
+        "留空 = 不检查",
+        item_type=str,
+    )
+    outbound_fallback_text = Field(
+        str,
+        "这个话题我不能聊。",
+        "违禁词兜底文案",
+        "命中「出站违禁词」时改发这一句。留空则使用默认文案",
+    )
+    outbound_prefix = Field(
+        str,
+        "",
+        "出站前缀",
+        "每条聊天输出前统一加上的固定前缀（如「ATRI：」）。"
+        "留空 = 不加。前缀在 @ 之后、插件装饰器之前生效",
     )
     agent_chat_whitelist = Field(
         list,

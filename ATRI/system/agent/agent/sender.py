@@ -1,8 +1,32 @@
 from nonebot.message import Matcher
 
+from ATRI.adapter.channel import (
+    SendOutcome,
+    SendResult,
+    is_sent,
+    is_timeout_error,
+    not_sent,
+)
+
+__all__ = [
+    "BotChatSender",
+    "ChatSender",
+    "OneBotChatSender",
+    "QQChatSender",
+    "SendResult",
+    "bot_mtype",
+    "clear_chat_gone",
+    "is_chat_gone",
+    "is_sent",
+    "looks_like_gone",
+    "mark_chat_gone",
+    "send_to_chat",
+    "verify_chat_alive",
+]
+
 
 class ChatSender:
-    """发送通道。
+    """发送通道的状态外壳（真正的发送契约在 ``ATRI.adapter.channel``）。
 
     ``sent_count`` 记录本次链路**真的发出去了几条**。主动发言限流只认这个数——
     「决定要说」和「说出口了」是两件事，模型可能在思考后一句话都不说，
@@ -12,6 +36,9 @@ class ChatSender:
     用图片还是 Markdown 卡片渲染：0 = OneBot（渲染成图片），1 = QQ。
     靠 isinstance 判断会漏掉新增的通道——``BotChatSender`` 就曾因此
     落到 else 分支，把 Markdown 源码直接发进群。
+
+    每次发送返回 :class:`SendResult`：只有 ``sent`` 才增加 ``sent_count``。
+    平台返回失败时调用方不会再往历史里写一句「她说了」。
     """
 
     #: 0 = OneBot（md 渲染成图片），1 = QQ（发 Markdown 卡片）
@@ -20,29 +47,43 @@ class ChatSender:
     def __init__(self) -> None:
         self.sent_count = 0
         self.md_refs: list[tuple[str, str]] = []
+        self.channel = None
+        #: 最近一次发送的结果；定时任务靠它区分「未发送」与「状态未知」。
+        self.last_outcome: SendOutcome | None = None
 
-    async def send(self, message):
-        pass
+    def _remember(self, result: SendResult) -> SendResult:
+        """记录发送结果；只有确认送达才增加 ``sent_count``。"""
+        self.last_outcome = result.outcome
+        if result.sent:
+            self.sent_count += 1
+        return result
 
-    async def send_text(self, text):
+    def _ensure_channel(self):
+        return self.channel
+
+    async def send(self, message) -> SendResult:
+        channel = self._ensure_channel()
+        if channel is None:
+            return self._remember(not_sent("没有发送通道"))
+        return self._remember(await channel.send(message))
+
+    async def send_text(self, text) -> SendResult:
         """发送纯文本；各通道都支持。"""
-        await self.send(text)
+        return await self.send(text)
 
-    async def send_markdown(self, document: str):
-        """发送 Markdown：QQ 官方发卡片，OneBot 渲染成图片。"""
-        if self.mtype == 1:
-            from ATRI.message import QQMessage
+    async def send_markdown(self, document: str) -> SendResult:
+        """发送 Markdown：QQ 官方发卡片，OneBot 渲染成图片。
 
-            await self.send(QQMessage.md_msg(document))
-            return
-        from ATRI.message import img_msg
-        from ATRI.system.htmlrender import md_to_pic
+        QQ 卡片失败时由 channel 自动回落纯文本（S3 的验收项之一）。
+        """
+        channel = self._ensure_channel()
+        if channel is None:
+            return self._remember(not_sent("没有发送通道"))
+        return self._remember(await channel.send_markdown(document))
 
-        await self.send(img_msg(await md_to_pic(document)))
-
-    async def send_face(self, face):
+    async def send_face(self, face) -> SendResult:
         """发送一个表情消息段。"""
-        await self.send(face)
+        return await self.send(face)
 
     def can_send_record(self) -> bool:
         """这个通道能否直接发语音段；要发语音的通道在这里声明。
@@ -57,12 +98,11 @@ class ChatSender:
 
         return rec_msg_from_path(path)
 
-    async def send_record(self, path) -> bool:
-        """发送一条语音；不支持时返回 False（调用方只当没发过）。"""
+    async def send_record(self, path) -> SendResult:
+        """发送一条语音；不支持时返回 ``NOT_SENT``（调用方只当没发过）。"""
         if not self.can_send_record():
-            return False
-        await self.send(self.record_message(path))
-        return True
+            return not_sent("通道不支持语音")
+        return await self.send(self.record_message(path))
 
     def can_send_image(self) -> bool:
         """这个通道能否发图片；默认不能，由要发图的通道显式声明。"""
@@ -74,14 +114,13 @@ class ChatSender:
 
         return img_msg(image)
 
-    async def send_image(self, image) -> bool:
-        """发送一张图片；通道不支持时返回 False。"""
+    async def send_image(self, image) -> SendResult:
+        """发送一张图片；通道不支持时返回 ``NOT_SENT``。"""
         if not self.can_send_image():
-            return False
-        await self.send(self.image_message(image))
-        return True
+            return not_sent("通道不支持图片")
+        return await self.send(self.image_message(image))
 
-    async def finish(self, message=None):
+    async def finish(self, message=None) -> None:
         pass
 
 
@@ -97,7 +136,9 @@ def bot_mtype(bot) -> int:
     return 0
 
 
-async def send_to_chat(bot, chat_id, message) -> bool:
+async def send_to_chat(
+    bot, chat_id, message, *, raise_on_timeout: bool = False
+) -> bool:
     """不经过 matcher，直接用 bot 往会话里发一条消息。
 
     主动开口与定时任务都没有 matcher（它们不是由用户消息触发的），
@@ -112,7 +153,9 @@ async def send_to_chat(bot, chat_id, message) -> bool:
         消息对象**：``post_group_messages`` 的 ``content`` 是纯字符串，
         ``msg_type=0`` 下不认 ``<@openid>``；换成 ``Message`` 后由
         ``send_to_group`` 拆段，``mention_user`` 才能真正生效。
-    :return: 是否发送成功。
+    :param raise_on_timeout: 超时无法确认对方是否收到（可能已经发出），
+        抛给调用方按「未知」处理，而不是当成失败重发一遍。
+    :return: 是否发送成功（``raise_on_timeout`` 下超时会直接抛出）。
     """
     is_segments = not isinstance(message, str) and message is not None
     text = "" if is_segments else str(message or "").strip()
@@ -137,6 +180,9 @@ async def send_to_chat(bot, chat_id, message) -> bool:
     except Exception as exc:
         from ATRI.log import log
 
+        if raise_on_timeout and is_timeout_error(exc):
+            # 超时：平台可能已经收到，再重发会变成两条。让上层按「未知」处理。
+            raise
         # 错误码只是线索，**不是判决**：同一个码在不同平台/版本下含义可能不同，
         # 拿它当「群没了」的证据，会把好好的群永久拉黑。所以再查一次群列表，
         # 只有平台自己都说「没这个群」时才标记失效。
@@ -242,11 +288,10 @@ class _MatcherSender(ChatSender):
 
     def __init__(self, matcher: Matcher):
         super().__init__()
-        self.matcher: Matcher = matcher
+        from ATRI.adapter.channel import MatcherChannel
 
-    async def send(self, message):
-        await self.matcher.send(message)
-        self.sent_count += 1
+        self.matcher: Matcher = matcher
+        self.channel = MatcherChannel(matcher)
 
     async def finish(self, message=None):
         if message is not None:
@@ -311,11 +356,14 @@ class BotChatSender(ChatSender):
 
     def __init__(self, bot, chat_id, cleaner=None):
         super().__init__()
+        from ATRI.adapter.channel import BotChannel
+
         self.bot = bot
         self.chat_id = str(chat_id)
         self.sent: list[str] = []
         self.cleaner = cleaner
         self.mtype = bot_mtype(bot)
+        self.channel = BotChannel(bot, self.chat_id)
 
     def can_send_record(self) -> bool:
         """QQ 官方群聊/C2C 支持语音；频道与私信没有音频接口。"""
@@ -338,28 +386,27 @@ class BotChatSender(ChatSender):
             return QQMessage.img_msg(image)
         return super().image_message(image)
 
-    async def send(self, message):
+    async def send(self, message) -> SendResult:
         if not isinstance(message, str) and message is not None:
-            if not await send_to_chat(self.bot, self.chat_id, message):
-                return
-            self.sent_count += 1
-            self.sent.append(_plain_text(message))
-            return
+            result = await super().send(message)
+            if result.sent:
+                self.sent.append(_plain_text(message))
+            return result
 
         raw = message
         text = str(message or "").strip()
         if not text:
-            return
+            return self._remember(not_sent("内容为空"))
         is_rich = text.startswith("[CQ:") or text.startswith("base64://")
         if self.cleaner is not None and not is_rich:
             text = str(self.cleaner(text) or "").strip()
             if not text:
-                return
+                return self._remember(not_sent("清洗后为空"))
             raw = text
-        if not await send_to_chat(self.bot, self.chat_id, raw):
-            return
-        self.sent_count += 1
-        self.sent.append(text)
+        result = await super().send(raw)
+        if result.sent:
+            self.sent.append(text)
+        return result
 
     async def finish(self, message=None):
         if message is not None:

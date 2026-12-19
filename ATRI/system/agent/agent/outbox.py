@@ -1,10 +1,20 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+from ATRI.adapter.channel import (
+    NOT_SENT,
+    SENT,
+    SendOutcome,
+    SendResult,
+    outcome_of,
+    unknown,
+)
 from ATRI.exceptions import str_traceback
 from ATRI.log import log
 
@@ -16,6 +26,21 @@ DEFAULT_MAX_QUEUE = 10
 
 #: 条间自然停顿（秒），避免像机器人连发。
 DEFAULT_INTER_MESSAGE_DELAY = 0.4
+
+#: 出站装饰器：``fn(job, messages) -> messages | None``，可同步可异步。
+#: 插件/功能通过 :func:`register_outbound_decorator` 挂进来；内置的内容检查、
+#: @ 与前缀在装饰器之前执行（S2）。
+_OUTBOUND_DECORATORS: list[Callable[[Any, list[str]], Any]] = []
+
+
+def register_outbound_decorator(fn: Callable[[Any, list[str]], Any]) -> None:
+    """注册一个出站装饰器；返回 ``None`` 表示不修改。"""
+    if fn not in _OUTBOUND_DECORATORS:
+        _OUTBOUND_DECORATORS.append(fn)
+
+
+def clear_outbound_decorators() -> None:
+    _OUTBOUND_DECORATORS.clear()
 
 
 def _voice_enabled() -> bool:
@@ -83,6 +108,8 @@ class ChatOutbox:
     _done: int = field(default=0, init=False)
     _closed: bool = field(default=False, init=False)
     _current_sender: Any = field(default=None, init=False)
+    _quoted: bool = field(default=False, init=False)
+    """本轮是否已经发过引用回复；引用只挂在第一条输出上。"""
     _voice_tasks: set[asyncio.Task] = field(default_factory=set, init=False)
     """在途的语音合成任务；文字先发，语音后台合成，`drain()` 统一收尾。"""
 
@@ -196,22 +223,54 @@ class ChatOutbox:
     async def _execute(self, job: ReplyJob, rendered: Any = None) -> None:
         started = time.perf_counter()
         completed = False
+        sent_ok = False
         self._current_sender = job.data.sender if job.data is not None else None
         try:
             if job.kind == "exact":
-                await self._send_exact(job)
+                result = await self._send_exact(job)
             else:
                 if rendered is None:
                     rendered = await asyncio.wait_for(
                         self._render(job), timeout=self.job_timeout
                     )
-                await self._send_rendered(job, rendered)
-            telemetry.tool(
-                name=job.name,
-                legacy_name=job.legacy_name or None,
-                ok=True,
-                duration=time.perf_counter() - started,
-            )
+                result = await self._send_rendered(job, rendered)
+            outcome = outcome_of(result)
+            sent_ok = outcome is SendOutcome.SENT
+            if sent_ok:
+                telemetry.tool(
+                    name=job.name,
+                    legacy_name=job.legacy_name or None,
+                    ok=True,
+                    duration=time.perf_counter() - started,
+                )
+            else:
+                error = getattr(result, "error", "") or outcome.value
+                # 只有确认失败才提示「没发出去」；未知状态不能断言对方没收到。
+                if outcome is SendOutcome.UNKNOWN:
+                    self._feedback.append("上一条消息可能没有发出，状态未知")
+                    telemetry.outbox(
+                        action="unknown",
+                        chat_id=str(getattr(job.data, "chat_id", "") or ""),
+                        pending=self.pending,
+                        sent=len(self._sent),
+                        reason=error[:200],
+                    )
+                else:
+                    self._feedback.append("上一条消息没有发出去")
+                    telemetry.outbox(
+                        action="failed",
+                        chat_id=str(getattr(job.data, "chat_id", "") or ""),
+                        pending=self.pending,
+                        sent=len(self._sent),
+                        reason=error[:200],
+                    )
+                telemetry.tool(
+                    name=job.name,
+                    legacy_name=job.legacy_name or None,
+                    ok=False,
+                    duration=time.perf_counter() - started,
+                    error=error,
+                )
             completed = True
         except TimeoutError:
             log.warning(f"聊天输出 {job.name} 超时（{self.job_timeout}s）")
@@ -249,8 +308,27 @@ class ChatOutbox:
             )
             completed = True
         finally:
+            self._trace_span(
+                "send",
+                (time.perf_counter() - started) * 1000,
+                ok=sent_ok,
+                detail=job.name,
+            )
             if completed:
                 self._done += 1
+
+    @staticmethod
+    def _trace_span(
+        name: str, duration_ms: float, *, ok: bool, detail: str = ""
+    ) -> None:
+        try:
+            from ATRI import trace
+
+            recorder = trace.current()
+            if recorder is not None:
+                recorder.add_span(name, duration_ms, ok=ok, detail=detail)
+        except Exception:
+            pass
 
     async def _render(self, job: ReplyJob):
         started = time.perf_counter()
@@ -285,7 +363,114 @@ class ChatOutbox:
 
     # ---- 发送 ----
 
-    async def _send_rendered(self, job: ReplyJob, rendered) -> None:
+    @staticmethod
+    def _merge_results(results: list[Any]) -> SendResult:
+        """把多条消息的结果合成一个：未知 > 失败 > 成功。"""
+        if not results:
+            return SENT
+        outcomes = [outcome_of(item) for item in results]
+        if SendOutcome.UNKNOWN in outcomes:
+            error = next(
+                (
+                    getattr(item, "error", "")
+                    for item in results
+                    if outcome_of(item) is SendOutcome.UNKNOWN
+                ),
+                "",
+            )
+            return unknown(error)
+        if SendOutcome.NOT_SENT in outcomes:
+            error = next(
+                (
+                    getattr(item, "error", "")
+                    for item in results
+                    if outcome_of(item) is SendOutcome.NOT_SENT
+                ),
+                "",
+            )
+            return SendResult(SendOutcome.NOT_SENT, error=error)
+        return SENT
+
+    @staticmethod
+    def _config_value(key: str, default: Any) -> Any:
+        try:
+            from ..config import config
+
+            value = config.get(key)
+        except Exception:
+            return default
+        return default if value is None else value
+
+    def _trace_note(self, action: str, detail: str) -> None:
+        try:
+            from ATRI import trace
+
+            recorder = trace.current()
+            if recorder is not None:
+                recorder.note("outbound", action, detail=detail)
+        except Exception:
+            pass
+
+    def _banned_word(self, text: str) -> str:
+        words = self._config_value("outbound_banned_words", [])
+        if not isinstance(words, list):
+            return ""
+        body = str(text or "").casefold()
+        for word in words:
+            token = str(word or "").strip()
+            if token and token.casefold() in body:
+                return token
+        return ""
+
+    async def _decorate_text(self, job: ReplyJob, messages: list[str]) -> list[str]:
+        """内置出站装饰：内容检查 → 前缀 → 插件装饰器（S2）。
+
+        @ 不在这里处理：它只是发送时的平台动作，不能写进历史（否则历史里
+        会记成「@了对方」的消息段，下一轮模型会以为自己在复读）。
+
+        每一步只在配置/参数命中时生效；命中内容检查会整条替换成兜底文案，
+        并往当前 trace 里记一条 ``outbound`` 事件。
+        """
+        cleaned = [str(item) for item in messages if str(item or "").strip()]
+        if not cleaned:
+            return []
+
+        joined = " ".join(cleaned)
+        word = self._banned_word(joined)
+        if word:
+            fallback = (
+                str(
+                    self._config_value("outbound_fallback_text", "这个话题我不能聊。")
+                ).strip()
+                or "这个话题我不能聊。"
+            )
+            self._trace_note("banned_word", f"命中「{word}」，已替换为兜底文案")
+            return [fallback]
+
+        prefix = str(self._config_value("outbound_prefix", "") or "").strip()
+        if prefix and cleaned:
+            cleaned[0] = prefix + cleaned[0]
+            self._trace_note("prefix", f"已添加前缀「{prefix}」")
+
+        for fn in list(_OUTBOUND_DECORATORS):
+            try:
+                result = fn(job, list(cleaned))
+                if inspect.isawaitable(result):
+                    result = await result
+            except Exception as exc:
+                log.warning(f"出站装饰器执行失败（忽略）：{exc}")
+                continue
+            if result:
+                cleaned = [str(item) for item in result if str(item or "").strip()]
+                if not cleaned:
+                    break
+        return cleaned
+
+    async def _decorate_document(self, job: ReplyJob, document: str) -> list[str]:
+        """Markdown / 逐字文本共用的装饰：内容检查、前缀与插件装饰器。"""
+        return await self._decorate_text(job, [document])
+
+    async def _send_rendered(self, job: ReplyJob, rendered) -> SendResult:
         if rendered.kind == "text":
             messages = dedupe(list(rendered.messages), job.data.chat_id)
             if not messages and job.intent:
@@ -296,27 +481,71 @@ class ChatOutbox:
                 # 全被当成复读丢掉了。必须回一句：否则模型以为已经说了，
                 # 下一轮还会重复同一件事，而玩家这边一条都没收到。
                 self._feedback.append("这条与你刚说过的话太像，已跳过，没有发出")
-            await self._send_text(job, messages)
-            return
+            return await self._send_text(job, messages)
         if rendered.kind == "markdown":
-            await self._send_markdown(job, rendered.markdown)
-            return
+            return await self._send_markdown(job, rendered.markdown)
         if rendered.kind == "face":
-            await self._send_face(job, rendered.face)
+            return await self._send_face(job, rendered.face)
+        return NOT_SENT
 
-    async def _send_text(self, job: ReplyJob, messages: list[str]) -> None:
-        from .function_shared import _with_mention
+    @staticmethod
+    def _with_quote(payload, reply_id):
+        """给第一条输出加引用段（仅 OneBot）；失败时原样返回。"""
+        try:
+            from ATRI.message import MessageBuilder
 
+            builder = MessageBuilder().reply(int(reply_id))
+            if isinstance(payload, str):
+                builder.text(payload)
+            else:
+                for segment in payload:
+                    builder.append(segment)
+            return builder
+        except Exception as exc:
+            log.debug(f"构造引用回复失败，本条不带引用：{exc}")
+            return payload
+
+    async def _send_text(
+        self, job: ReplyJob, messages: list[str], *, decorated: bool = False
+    ) -> SendResult:
         data = job.data
         sender = data.sender
         history = data.current_history
+        if not decorated:
+            messages = await self._decorate_text(job, messages)
+        if not messages:
+            return NOT_SENT
+        results: list[Any] = []
         for index, message in enumerate(messages):
             text = message
-            if index == 0 and job.at:
-                payload = _with_mention(text, data.mention_target, data.mtype)
-            else:
-                payload = text
-            await sender.send(payload)
+            payload = text
+            if not decorated and index == 0 and job.at:
+                try:
+                    from .function_shared import _with_mention
+
+                    payload = _with_mention(text, data.mention_target, data.mtype)
+                    self._trace_note("mention", "已按模型要求 @ 对方")
+                except Exception as exc:
+                    log.debug(f"出站 @ 失败（忽略）：{exc}")
+            quoted = False
+            reply_id = str(getattr(data, "reply_to_message_id", "") or "")
+            if (
+                not decorated
+                and index == 0
+                and not self._quoted
+                and reply_id
+                and getattr(data, "mtype", 0) == 0
+                and bool(self._config_value("quote_on_reply", False))
+            ):
+                payload = self._with_quote(payload, reply_id)
+                quoted = True
+                self._trace_note("quote", f"首条输出引用消息 {reply_id}")
+            result = await sender.send(payload)
+            results.append(result)
+            if outcome_of(result) is not SendOutcome.SENT:
+                break
+            if quoted:
+                self._quoted = True
             self._sent.append(text)
             self._feedback.append(f"你刚才对群里说：「{text}」")
             if history is not None:
@@ -327,6 +556,7 @@ class ChatOutbox:
                 self._schedule_tts(text, sender)
             if index < len(messages) - 1 and self.inter_message_delay > 0:
                 await asyncio.sleep(self.inter_message_delay)
+        return self._merge_results(results)
 
     def _schedule_tts(self, text: str, sender: Any = None) -> None:
         """把语音丢到后台：文字已经发出去了，合成慢不该拖住后续消息。
@@ -367,24 +597,38 @@ class ChatOutbox:
     def _sender(self):
         return self._current_sender
 
-    async def _send_markdown(self, job: ReplyJob, payload: dict) -> None:
+    async def _send_markdown(self, job: ReplyJob, payload: dict) -> SendResult:
         from .function_calling_utils import send_markdown_document
 
         data = job.data
         history = data.current_history
         body = str(payload.get("body") or "").strip()
         if not body:
-            return
+            return NOT_SENT
         title = str(payload.get("title") or "").strip()
-        md_file = await send_markdown_document(data, payload)
+        document = f"# {title}\n\n{body}" if title else body
+        decorated = await self._decorate_document(job, document)
+        if not decorated:
+            return NOT_SENT
+        if decorated[0] != document:
+            # 内容检查命中或前缀修改：按普通文本发，避免再把原文写进卡片。
+            return await self._send_text(job, decorated, decorated=True)
+
+        document = decorated[0]
+        md_file, result = await send_markdown_document(
+            data, {"title": title, "body": body}
+        )
+        if outcome_of(result) is not SendOutcome.SENT:
+            return result
         self._sent.append(f"{title}\n{body}".strip())
         if history is not None:
             history.add_response(f"[md:{md_file}]")
         self._feedback.append(f"你刚才发了一张卡片：「{title or body[:20]}」")
         if job.voice:
             self._schedule_tts(body, data.sender)
+        return result
 
-    async def _send_face(self, job: ReplyJob, payload: dict) -> None:
+    async def _send_face(self, job: ReplyJob, payload: dict) -> SendResult:
         from .memes import FaceManager
 
         data = job.data
@@ -392,41 +636,50 @@ class ChatOutbox:
         history = data.current_history
         face_id = str(payload.get("id") or "").strip()
         if not face_id:
-            return
+            return NOT_SENT
         face_path = FaceManager.get_face_path(face_id)
         if not face_path:
             log.debug(f"表情 {face_id} 不可用，已丢弃")
-            return
-        await sender.send_image(face_path)
-        self._sent.append(f"[face:{face_id}]")
-        if history is not None:
-            history.add_response(f"[表情:{face_id}]")
-        self._feedback.append(f"你刚才发了一个表情（{face_id}）")
+            return NOT_SENT
+        results: list[Any] = [await sender.send_image(face_path)]
+        if outcome_of(results[0]) is SendOutcome.SENT:
+            self._sent.append(f"[face:{face_id}]")
+            if history is not None:
+                history.add_response(f"[表情:{face_id}]")
+            self._feedback.append(f"你刚才发了一个表情（{face_id}）")
         text = str(payload.get("text") or "").strip()
         if text:
-            await sender.send(text)
-            self._sent.append(text)
-            self._feedback.append(f"并且说：「{text}」")
+            decorated = await self._decorate_text(job, [text])
+            if decorated:
+                results.append(await self._send_text(job, decorated, decorated=True))
+        return self._merge_results(results)
 
-    async def _send_exact(self, job: ReplyJob) -> None:
+    async def _send_exact(self, job: ReplyJob) -> SendResult:
         data = job.data
         sender = data.sender
         history = data.current_history
         text = str(job.exact_text or "").strip()
         if not text:
-            return
+            return NOT_SENT
+        decorated = await self._decorate_text(job, [text])
+        if not decorated:
+            return NOT_SENT
+        text = decorated[0]
         payload = text
         if job.at:
             from .function_shared import _with_mention
 
             payload = _with_mention(text, data.mention_target, data.mtype)
-        await sender.send(payload)
+        result = await sender.send(payload)
+        if outcome_of(result) is not SendOutcome.SENT:
+            return result
         self._sent.append(text)
         self._feedback.append(f"你刚才对群里说：「{text}」")
         if history is not None:
             history.add_response(text)
         if job.voice:
             self._schedule_tts(text, sender)
+        return result
 
     # ---- 排空 / 收尾 ----
 

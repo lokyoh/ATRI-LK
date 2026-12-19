@@ -16,6 +16,42 @@ class PluginSwitch(BaseModel):
     """开关状态"""
 
 
+class PluginLogLevel(BaseModel):
+    """插件日志级别；``level=None`` 表示恢复跟随全局。"""
+
+    plugin: str
+    """插件名"""
+    level: str | None = None
+    """loguru 级别名；None 恢复默认"""
+
+
+class ReloadPluginConfig(BaseModel):
+    """重新从磁盘加载插件配置。"""
+
+    service: str
+    """插件名"""
+
+
+class UpdateCommand(BaseModel):
+    """修改单条命令的开关 / 别名。"""
+
+    service: str
+    """所属服务"""
+    command: str
+    """命令键（嵌套命令用 . 连接）"""
+    enabled: bool | None = None
+    """新的开关状态；None 表示不改"""
+    aliases: list[str] | None = None
+    """新的别名列表；None 表示不改"""
+
+
+class CommandTarget(BaseModel):
+    """定位一条命令。"""
+
+    service: str
+    command: str
+
+
 class UpdatePlugin(BaseModel):
     """
     插件修改参数
@@ -94,7 +130,7 @@ class PluginRequest(BaseModel):
     service: str
     """插件服务名"""
     force: bool = False
-    """强制更新：忽略「已是最新」的判断重新下载"""
+    """强制安装 / 更新：跳过兼容性检查，更新时同时忽略「已是最新」判断"""
 
 
 class InstallDependenciesPayload(BaseModel):

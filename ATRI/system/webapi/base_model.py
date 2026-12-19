@@ -91,6 +91,48 @@ class BaseResultModel(BaseModel):
     """数据"""
 
 
+MAX_PAGE_SIZE = 500
+"""单页上限，与 lkbot 用户列表的默认上限一致，防止一次拉空内存表。"""
+
+
+def normalize_page(index: int | None, size: int | None) -> tuple[int, int] | None:
+    """校验并归一化 ``index`` / ``size`` 分页参数。
+
+    两者都为 ``None`` 时返回 ``None``（调用方保持原有整表返回行为），
+    否则缺省为第 1 页 / 每页 20 条。
+    """
+    if index is None and size is None:
+        return None
+    page = 1 if index is None else int(index)
+    per_page = 20 if size is None else int(size)
+    if page < 1:
+        raise ValueError("页码 index 不能小于 1")
+    if per_page < 1:
+        raise ValueError("每页数量 size 不能小于 1")
+    if per_page > MAX_PAGE_SIZE:
+        raise ValueError(f"每页数量 size 不能超过 {MAX_PAGE_SIZE}")
+    return page, per_page
+
+
+def paginate(items: Any, index: int | None, size: int | None) -> Any:
+    """无分页参数时原样返回列表；带参数时返回统一分页结构。
+
+    结构与记忆浏览页保持一致：``{total, index, size, items}``。
+    """
+    spec = normalize_page(index, size)
+    if spec is None:
+        return items
+    page, per_page = spec
+    data = list(items)
+    start = (page - 1) * per_page
+    return {
+        "total": len(data),
+        "index": page,
+        "size": per_page,
+        "items": data[start : start + per_page],
+    }
+
+
 class SystemStatus(BaseModel):
     """
     系统状态

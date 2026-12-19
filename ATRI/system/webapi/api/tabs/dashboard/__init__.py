@@ -7,7 +7,7 @@ from nonebot.config import Config
 from ATRI.exceptions import str_traceback
 from ATRI.log import log
 
-from ....base_model import Result
+from ....base_model import Result, normalize_page, paginate
 from ....security import authentication
 from .data_source import ApiDataSource
 from .model import BotInfo
@@ -22,13 +22,19 @@ driver = nonebot.get_driver()
 @router.get(
     "/get_bot_list",
     dependencies=[authentication()],
-    response_model=Result[list[BotInfo]],
+    response_model=Result[list[BotInfo] | dict],
     response_class=JSONResponse,
-    description="获取bot列表",  # type: ignore
+    description="获取bot列表（可选 index/size 分页）",  # type: ignore
 )
-async def _() -> Result[list[BotInfo]]:
+async def _(
+    index: int | None = None, size: int | None = None
+) -> Result[list[BotInfo] | dict]:
     try:
-        return Result.ok(await ApiDataSource.get_bot_list(), "拿到信息啦!")
+        normalize_page(index, size)
+        items = await ApiDataSource.get_bot_list()
+        return Result.ok(paginate(items, index, size), "拿到信息啦!")
+    except ValueError as e:
+        return Result.fail(str(e), 400)
     except Exception as e:
         log.error(f"{router.prefix}/get_bot_list 调用错误:{str_traceback(e)}")
         return Result.fail(f"发生了一点错误捏 {type(e)}: {e}")

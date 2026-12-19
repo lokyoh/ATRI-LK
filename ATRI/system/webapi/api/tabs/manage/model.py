@@ -1,5 +1,5 @@
 from nonebot.compat import model_dump
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
 
 class Group(BaseModel):
@@ -73,68 +73,6 @@ class Friend(BaseModel):
     """头像url"""
 
 
-class UpdateGroup(BaseModel):
-    """
-    更新群组信息
-    """
-
-    group_id: str
-    """群号"""
-    status: bool
-    """状态"""
-    level: int
-    """群权限"""
-    task: list[str]
-    """被动状态"""
-    close_plugins: list[str]
-    """关闭插件"""
-
-
-class FriendRequestResult(BaseModel):
-    """
-    好友/群组请求管理
-    """
-
-    bot_id: str
-    """bot_id"""
-    oid: int
-    """排序"""
-    id: str
-    """id"""
-    flag: str
-    """flag"""
-    nickname: str | None
-    """昵称"""
-    comment: str | None
-    """备注信息"""
-    ava_url: str
-    """头像"""
-    type: str
-    """类型 private group"""
-
-
-class GroupRequestResult(FriendRequestResult):
-    """
-    群聊邀请请求
-    """
-
-    invite_group: str
-    """邀请群聊"""
-    group_name: str | None
-    """群聊名称"""
-
-
-class HandleRequest(BaseModel):
-    """
-    操作请求接收数据
-    """
-
-    bot_id: str | None = None
-    """bot_id"""
-    id: int
-    """数据id"""
-
-
 class LeaveGroup(BaseModel):
     """
     退出群聊
@@ -155,17 +93,6 @@ class DeleteFriend(BaseModel):
     """bot_id"""
     user_id: str
     """用户id"""
-
-
-class ReqResult(BaseModel):
-    """
-    好友/群组请求列表
-    """
-
-    friend: list[FriendRequestResult] = Field(default_factory=list)
-    """好友请求列表"""
-    group: list[GroupRequestResult] = Field(default_factory=list)
-    """群组请求列表"""
 
 
 class UserDetail(BaseModel):

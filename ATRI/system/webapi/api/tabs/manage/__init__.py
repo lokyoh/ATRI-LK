@@ -6,7 +6,7 @@ from ATRI.bot.utils import BotUtils
 from ATRI.exceptions import str_traceback
 from ATRI.log import log
 
-from ....base_model import Result
+from ....base_model import Result, normalize_page, paginate
 from ....config import AVA_URL, GROUP_AVA_URL
 from ....security import authentication
 from .data_source import ApiDataSource
@@ -15,11 +15,8 @@ from .model import (
     Friend,
     GroupDetail,
     GroupResult,
-    HandleRequest,
     LeaveGroup,
-    ReqResult,
     SendMessageParam,
-    UpdateGroup,
     UserDetail,
 )
 
@@ -29,14 +26,18 @@ router = APIRouter(prefix="/manage")
 @router.get(
     "/get_group_list",
     dependencies=[authentication()],
-    response_model=Result[list[GroupResult]],
+    response_model=Result[list[GroupResult] | dict],
     response_class=JSONResponse,
-    description="获取群组列表",
+    description="获取群组列表（可选 index/size 分页）",
 )
-async def _(bot_id: str) -> Result:
+async def _(bot_id: str, index: int | None = None, size: int | None = None) -> Result:
     """
     获取群信息
     """
+    try:
+        normalize_page(index, size)
+    except ValueError as e:
+        return Result.fail(str(e), 400)
     group_list_result = []
     try:
         bot = nonebot.get_bot(bot_id)
@@ -48,52 +49,8 @@ async def _(bot_id: str) -> Result:
                     group_id=str(g.group_id), group_name=g.group_name, ava_url=ava_url
                 )
             )
-        return Result.ok(group_list_result, "拿到了新鲜出炉的数据!")
-    except (ValueError, KeyError):
-        return Result.warning_("指定Bot未连接...")
-    except Exception as e:
-        log.error(f"{router.prefix}/get_group_list 调用错误:{str_traceback(e)}")
-        return Result.fail(f"{type(e)}: {e}")
-
-
-@router.post(
-    "/update_group",
-    dependencies=[authentication()],
-    response_model=Result[str],
-    response_class=JSONResponse,
-    description="修改群组信息",
-)
-async def _(group: UpdateGroup) -> Result[str]:
-    try:
-        await ApiDataSource.update_group(group)
-        return Result.ok(info="已完成记录!")
-    except Exception as e:
-        log.error(f"{router.prefix}/update_group 调用错误:{str_traceback(e)}")
-        return Result.fail(f"发生了一点错误捏 {type(e)}: {e}")
-
-
-@router.get(
-    "/get_friend_list",
-    dependencies=[authentication()],
-    response_model=Result[list[Friend]],
-    response_class=JSONResponse,
-    description="获取好友列表",
-)
-async def _(bot_id: str) -> Result[list[Friend]]:
-    try:
-        bot = nonebot.get_bot(bot_id)
-        friend_list = await BotUtils.get_friend_list(bot)
-        result_list = []
-        for f in friend_list:
-            ava_url = AVA_URL.format(f.user_id)
-            result_list.append(
-                Friend(
-                    user_id=str(f.user_id), nickname=f.nickname or "", ava_url=ava_url
-                )
-            )
         return Result.ok(
-            result_list,
-            "拿到了新鲜出炉的数据!",
+            paginate(group_list_result, index, size), "拿到了新鲜出炉的数据!"
         )
     except (ValueError, KeyError):
         return Result.warning_("指定Bot未连接...")
@@ -103,83 +60,42 @@ async def _(bot_id: str) -> Result[list[Friend]]:
 
 
 @router.get(
-    "/get_request_count",
+    "/get_friend_list",
     dependencies=[authentication()],
-    response_model=Result[dict[str, int]],
+    response_model=Result[list[Friend] | dict],
     response_class=JSONResponse,
-    description="获取请求数量",
+    description="获取好友列表（可选 index/size 分页）",
 )
-async def _() -> Result[dict[str, int]]:
+async def _(
+    bot_id: str, index: int | None = None, size: int | None = None
+) -> Result[list[Friend] | dict]:
     try:
-        f_count = 0
-        g_count = 0
-        data = {
-            "friend_count": f_count,
-            "group_count": g_count,
-        }
-        return Result.ok(data, "拿到了新鲜出炉的数据!")
+        normalize_page(index, size)
+    except ValueError as e:
+        return Result.fail(str(e), 400)
+    try:
+        bot = nonebot.get_bot(bot_id)
+        friend_list = await BotUtils.get_friend_list(bot)
+        result_list = []
+        for f in friend_list:
+            ava_url = AVA_URL.format(f.user_id)
+            result_list.append(
+                Friend(
+                    user_id=str(f.user_id),
+                    nickname=f.nickname or "",
+                    remark=getattr(f, "remark", "") or "",
+                    ava_url=ava_url,
+                )
+            )
+        return Result.ok(
+            paginate(result_list, index, size),
+            "拿到了新鲜出炉的数据!",
+        )
+    except (ValueError, KeyError):
+        return Result.warning_("指定Bot未连接...")
     except Exception as e:
-        log.error(f"{router.prefix}/get_request_count 调用错误:{str_traceback(e)}")
+        log.error(f"{router.prefix}/get_friend_list 调用错误:{str_traceback(e)}")
         return Result.fail(f"{type(e)}: {e}")
-
-
-@router.get(
-    "/get_request_list",
-    dependencies=[authentication()],
-    response_model=Result[ReqResult],
-    response_class=JSONResponse,
-    description="获取请求列表",
-)
-async def _() -> Result[ReqResult]:
-    try:
-        return Result.ok(await ApiDataSource.get_request_list(), "拿到信息啦!")
-    except Exception as e:
-        log.error(f"{router.prefix}/get_request_list 调用错误:{str_traceback(e)}")
-        return Result.fail(f"发生了一点错误捏 {type(e)}: {e}")
-
-
-@router.post(
-    "/clear_request",
-    dependencies=[authentication()],
-    response_model=Result,
-    response_class=JSONResponse,
-    description="清空请求列表",
-)
-async def _(cr) -> Result:
-    return Result.ok(info="成功清除了数据!")
-
-
-@router.post(
-    "/refuse_request",
-    dependencies=[authentication()],
-    response_model=Result,
-    response_class=JSONResponse,
-    description="拒绝请求",
-)
-async def _(param: HandleRequest) -> Result:
-    return Result.ok(info="成功处理了请求!")
-
-
-@router.post(
-    "/delete_request",
-    dependencies=[authentication()],
-    response_model=Result,
-    response_class=JSONResponse,
-    description="忽略请求",
-)
-async def _(param: HandleRequest) -> Result:
-    return Result.ok(info="成功处理了请求!")
-
-
-@router.post(
-    "/approve_request",
-    dependencies=[authentication()],
-    response_model=Result,
-    response_class=JSONResponse,
-    description="同意请求",
-)
-async def _(param: HandleRequest) -> Result:
-    return Result.ok(info="成功处理了请求!")
 
 
 @router.post(
@@ -221,7 +137,7 @@ async def _(param: DeleteFriend) -> Result:
         if platform != "qq":
             return Result.warning_("该平台不支持删除好友操作...")
         friend_list = await BotUtils.get_friend_list(bot)
-        if param.user_id not in [f.user_id for f in friend_list]:
+        if str(param.user_id) not in [str(f.user_id) for f in friend_list]:
             return Result.warning_("Bot未有其好友...")
         await bot.delete_friend(user_id=param.user_id)
         return Result.ok(info="成功处理了请求!")
@@ -261,9 +177,14 @@ async def _(bot_id: str, user_id: str) -> Result[UserDetail]:
     response_class=JSONResponse,
     description="获取群组详情",
 )
-async def _(group_id: str) -> Result[GroupDetail]:
+async def _(group_id: str, bot_id: str | None = None) -> Result[GroupDetail]:
     try:
-        return Result.ok(await ApiDataSource.get_group_detail(group_id), "拿到信息啦!")
+        result = await ApiDataSource.get_group_detail(group_id, bot_id)
+        return (
+            Result.ok(result, "拿到信息啦!")
+            if result
+            else Result.warning_("未找到该群聊...")
+        )
     except Exception as e:
         log.error(f"{router.prefix}/get_group_detail 调用错误:{str_traceback(e)}")
         return Result.fail(f"发生了一点错误捏 {type(e)}: {e}")

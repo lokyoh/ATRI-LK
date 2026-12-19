@@ -5,7 +5,7 @@ from nonebot.utils import run_sync
 
 from ATRI.dir import DATA_DIR
 
-from ...base_model import Result
+from ...base_model import Result, normalize_page, paginate
 from ...security import authentication
 
 router = APIRouter(prefix="/logs")
@@ -28,9 +28,15 @@ def _valid_log_name(name: str) -> bool:
 @router.get(
     "/files",
     dependencies=[authentication()],
-    description="列出可检索的历史日志文件",
+    description="列出可检索的历史日志文件（可选 index/size 分页）",
 )
-async def list_log_files() -> Result[list[dict]]:
+async def list_log_files(
+    index: int | None = None, size: int | None = None
+) -> Result[list[dict] | dict]:
+    try:
+        normalize_page(index, size)
+    except ValueError as e:
+        return Result.fail(str(e), 400)
     files: list[dict] = []
     for log_type in LOG_TYPES:
         folder = LOGGER_DIR / log_type
@@ -40,13 +46,13 @@ async def list_log_files() -> Result[list[dict]]:
             if not _valid_log_name(log_file.name):
                 continue
             try:
-                size = log_file.stat().st_size
+                file_size = log_file.stat().st_size
             except OSError:
                 # 正好撞上 loguru 轮转改名，这一份下一轮再列
                 continue
-            files.append({"type": log_type, "name": log_file.name, "size": size})
+            files.append({"type": log_type, "name": log_file.name, "size": file_size})
     files.sort(key=lambda item: (item["type"], item["name"]))
-    return Result.ok(files)
+    return Result.ok(paginate(files, index, size))
 
 
 def _read_and_filter(path, keyword: str) -> list[str]:
@@ -69,14 +75,22 @@ def _read_and_filter(path, keyword: str) -> list[str]:
 async def query_history(
     log_type: str = Query(default="info", alias="type"),
     name: str = Query(...),
-    page: int = Query(default=1, ge=1),
-    size: int = Query(default=500, ge=1, le=2000),
-    keyword: str = Query(default=""),
+    page: int | None = None,
+    index: int | None = None,
+    size: int = 500,
+    keyword: str = "",
 ) -> Result[dict]:
     if log_type not in LOG_TYPES:
         return Result.fail("无效的日志类型")
     if not _valid_log_name(name):
         return Result.fail("无效的日志文件名")
+    current = 1 if page is None else page
+    if index is not None:
+        current = index
+    if current < 1:
+        return Result.fail("页码 index 不能小于 1", 400)
+    if size < 1 or size > 2000:
+        return Result.fail("每页数量 size 需在 1 到 2000 之间", 400)
     path = LOGGER_DIR / log_type / name
     if not path.is_file():
         return Result.fail("日志文件不存在")
@@ -84,11 +98,12 @@ async def query_history(
     lines = await run_sync(_read_and_filter)(path, keyword)
 
     total = len(lines)
-    start = (page - 1) * size
+    start = (current - 1) * size
     return Result.ok(
         {
             "total": total,
-            "page": page,
+            "page": current,
+            "index": current,
             "size": size,
             "lines": lines[start : start + size],
         }

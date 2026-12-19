@@ -7,7 +7,7 @@ from ATRI.log import log
 from ATRI.system.lkbot.data.user import user_level_manager, users
 from ATRI.system.lkbot.util import BaseFunc
 
-from ....base_model import Result
+from ....base_model import Result, normalize_page, paginate
 from ....security import authentication
 
 router = APIRouter(prefix="/lkbot")
@@ -159,12 +159,17 @@ def _bindings_of(user_id: str) -> list[LkBindingInfo]:
 @router.get(
     "/get_users",
     dependencies=[authentication()],
-    response_model=Result[list[LkUserInfo]],
+    response_model=Result[list[LkUserInfo] | dict],
     response_class=JSONResponse,
-    description="获取 lkbot 用户列表",
+    description="获取 lkbot 用户列表（可选 index/size 分页）",
 )
-async def _(limit: int = MAX_LIST_USERS) -> Result[list[LkUserInfo]]:
+async def _(
+    limit: int = MAX_LIST_USERS,
+    index: int | None = None,
+    size: int | None = None,
+) -> Result[list[LkUserInfo] | dict]:
     try:
+        paged = normalize_page(index, size) is not None
         limit = max(1, min(int(limit), MAX_LIST_USERS))
         items = []
         user_entries = list(users._ids.items())
@@ -174,13 +179,16 @@ async def _(limit: int = MAX_LIST_USERS) -> Result[list[LkUserInfo]]:
             for account_id in users._bindings
             if account_id not in registered_ids
         )
-        for user_id, name in user_entries[:limit]:
+        candidates = user_entries if paged else user_entries[:limit]
+        for user_id, name in candidates:
             try:
                 items.append(_to_info(user_id, name))
             except Exception as exc:
                 log.warning(f"读取 lkbot 用户 {user_id} 失败：{exc}")
                 continue
-        return Result.ok(items, "拿到信息啦!")
+        return Result.ok(paginate(items, index, size), "拿到信息啦!")
+    except ValueError as e:
+        return Result.fail(str(e), 400)
     except Exception as e:
         log.error(f"{router.prefix}/get_users 调用错误:{str_traceback(e)}")
         return Result.fail(f"发生了一点错误捏 {type(e)}: {e}")

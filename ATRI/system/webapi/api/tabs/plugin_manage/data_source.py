@@ -28,7 +28,7 @@ class ApiDataSource:
         plugins = ServiceTools.service_list.values()
         for i, plugin in enumerate(plugins):
             s_i = plugin.get_info()
-            if s_i.type not in plugin_type:
+            if plugin_type and s_i.type not in plugin_type:
                 continue
             plugin_info = PluginInfo(
                 id=i,

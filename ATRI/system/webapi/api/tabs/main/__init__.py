@@ -15,7 +15,7 @@ from ATRI.log import log
 from ATRI.scheduler import SchedulerController
 from ATRI.system.manage import BotManager
 
-from ....base_model import Result
+from ....base_model import Result, normalize_page, paginate
 from ....config import QueryDateType
 from ....security import authentication
 from ....ws_publisher import serve_publisher
@@ -173,17 +173,22 @@ async def _() -> Result[int]:
 @router.get(
     "/get_active_group",
     dependencies=[authentication()],
-    response_model=Result[list[ActiveGroup]],
+    response_model=Result[list[ActiveGroup] | dict],
     response_class=JSONResponse,
-    description="获取活跃群聊",
+    description="获取活跃群聊（可选 index/size 分页）",
 )
 async def _(
-    date_type: QueryDateType | None = None, bot_id: str | None = None
-) -> Result[list[ActiveGroup]]:
+    date_type: QueryDateType | None = None,
+    bot_id: str | None = None,
+    index: int | None = None,
+    size: int | None = None,
+) -> Result[list[ActiveGroup] | dict]:
     try:
-        return Result.ok(
-            await ApiDataSource.get_active_group(date_type, bot_id), "拿到信息啦!"
-        )
+        normalize_page(index, size)
+        items = await ApiDataSource.get_active_group(date_type, bot_id)
+        return Result.ok(paginate(items, index, size), "拿到信息啦!")
+    except ValueError as e:
+        return Result.fail(str(e), 400)
     except Exception as e:
         log.error(f"{router.prefix}/get_active_group 调用错误:{str_traceback(e)}")
         return Result.fail(f"发生了一点错误捏 {type(e)}: {e}")
@@ -192,17 +197,22 @@ async def _(
 @router.get(
     "/get_hot_plugin",
     dependencies=[authentication()],
-    response_model=Result[list[HotPlugin]],
+    response_model=Result[list[HotPlugin] | dict],
     response_class=JSONResponse,
-    description="获取热门插件",
+    description="获取热门插件（可选 index/size 分页）",
 )
 async def _(
-    date_type: QueryDateType | None = None, bot_id: str | None = None
-) -> Result[list[HotPlugin]]:
+    date_type: QueryDateType | None = None,
+    bot_id: str | None = None,
+    index: int | None = None,
+    size: int | None = None,
+) -> Result[list[HotPlugin] | dict]:
     try:
-        return Result.ok(
-            await ApiDataSource.get_hot_plugin(date_type, bot_id), "拿到信息啦!"
-        )
+        normalize_page(index, size)
+        items = await ApiDataSource.get_hot_plugin(date_type, bot_id)
+        return Result.ok(paginate(items, index, size), "拿到信息啦!")
+    except ValueError as e:
+        return Result.fail(str(e), 400)
     except Exception as e:
         log.error(f"{router.prefix}/get_hot_plugin 调用错误:{str_traceback(e)}")
         return Result.fail(f"发生了一点错误捏 {type(e)}: {e}")

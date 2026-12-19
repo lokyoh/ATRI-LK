@@ -1,4 +1,3 @@
-import contextlib
 import json
 import math
 import re
@@ -182,6 +181,54 @@ def _query_tokens(query: str) -> list[str]:
     return unique[:MAX_QUERY_TOKENS]
 
 
+#: FTS5 的 CJK 切分：unicode61 不会自己切中文，写入前先展开成
+#: 单字 + 二字 token 流。``#4412`` 这类编号走独立的字母数字词。
+_CJK_RUN_RE = re.compile(r"[\u4e00-\u9fff]+")
+_WORD_RE = re.compile(r"[a-z0-9_]+")
+
+
+def _fts_tokens(text: str) -> list[str]:
+    """把一段文本展开成 FTS5 可检索的 token 流。
+
+    - 中文连续段：每个字 + 每两个相邻字（``布丁`` → ``布 丁 布丁``）；
+    - 其他：小写字母 / 数字词（``#4412`` → ``4412``）。
+    """
+    lowered = str(text or "").lower()
+    tokens: list[str] = []
+    for match in _CJK_RUN_RE.finditer(lowered):
+        run = match.group()
+        tokens.extend(run)
+        tokens.extend(run[index : index + 2] for index in range(len(run) - 1))
+    for word in _WORD_RE.findall(_CJK_RUN_RE.sub(" ", lowered)):
+        if len(word) >= 2:
+            tokens.append(word)
+    return tokens
+
+
+def _fts_content(text: str) -> str:
+    return " ".join(_fts_tokens(text))
+
+
+def _fts_match(query: str) -> str:
+    """构造 MATCH 表达式；所有 term 用 OR 连接，避免长查询过严。"""
+    tokens = _fts_tokens(query)
+    if not tokens:
+        return ""
+    return " OR ".join(f'"{token}"' for token in tokens)
+
+
+def _minmax(values: dict[int, float]) -> dict[int, float]:
+    """把一轨分数压到 0..1；只有一个候选时给 1。"""
+    if not values:
+        return {}
+    low = min(values.values())
+    high = max(values.values())
+    if high <= low:
+        return dict.fromkeys(values, 1.0)
+    span = high - low
+    return {key: (value - low) / span for key, value in values.items()}
+
+
 def _row_without_embedding(row: tuple[Any, ...]) -> dict[str, Any]:
     """行 → dict，但不解析 embedding 列（筛选阶段用不到它）。"""
     return {
@@ -193,6 +240,33 @@ def _row_without_embedding(row: tuple[Any, ...]) -> dict[str, Any]:
         "created_at": float(row[6]),
         "last_accessed": float(row[7]),
     }
+
+
+def _passes_scope(
+    mem: dict[str, Any],
+    scope: str | None,
+    who: str | None,
+    now: float,
+    include_self: bool,
+) -> bool:
+    """会话 / 主体 / 归并 / 过期四道过滤；向量与字面两轨共用。"""
+    meta = mem.get("metadata") or {}
+    content = str(mem.get("content") or "")
+    if scope is not None:
+        row_chat = chat_scope(meta, content)
+        if row_chat and row_chat != scope:
+            return False
+    if who is not None:
+        row_subject = person_scope(meta, content)
+        if (
+            row_subject
+            and row_subject != who
+            and not (include_self and row_subject == SELF_SUBJECT)
+        ):
+            return False
+    if meta.get(CONSOLIDATED_KEY):
+        return False
+    return not is_expired(meta, now)
 
 
 def _batch_similarity(query_embedding: list[float], vectors: list[Any]) -> list[float]:
@@ -259,6 +333,8 @@ class MemoryDB:
     def __init__(self, db_name: str = "agent.db") -> None:
         # Create/open database and ensure table exists
         self._db = DataBase(db_name)
+        self._fts_enabled = False
+        self._init_fts()
         table_content = (
             "id INTEGER PRIMARY KEY AUTOINCREMENT,"
             " content TEXT NOT NULL,"
@@ -269,8 +345,10 @@ class MemoryDB:
             " created_at REAL NOT NULL,"
             " last_accessed REAL NOT NULL"
         )
-        # version=1 for initial schema
-        self._table = self._db.get_table("memories", table_content, 1)
+        #: v2：新增 FTS5 副表；旧库在下方迁移里回填。
+        self._table = self._db.get_table(
+            "memories", table_content, 2, self._migrate_memories_v2
+        )
         #: 向量副表：float32 BLOB，主表 embedding 列留空。
         self._vectors_table = self._db.get_table(
             "memory_vectors",
@@ -282,7 +360,94 @@ class MemoryDB:
         self._vectors: OrderedDict[int, Any] = OrderedDict()
         self._ensure_indexes()
         self._migrate_vectors()
+        self._ensure_fts()
         self._tune_connection()
+
+    def _init_fts(self) -> None:
+        """建立 contentless FTS5 表；老 SQLite 不支持时静默退回纯向量。"""
+        try:
+            connection = getattr(self._db, "_connection", None)
+            if connection is None:
+                return
+            connection.execute(
+                "CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5("
+                "tokens, tokenize='unicode61', content='', contentless_delete=1)"
+            )
+            connection.commit()
+            self._fts_enabled = True
+        except Exception as exc:
+            self._fts_enabled = False
+            log.warning(f"记忆 FTS5 初始化失败，退回纯向量检索：{exc}")
+
+    def _migrate_memories_v2(self, connection, old_version: int) -> None:
+        """memories 1 → 2：回填 ``memories_fts``。"""
+        if old_version >= 2 or not self._fts_enabled:
+            return
+        self._rebuild_fts(connection)
+
+    def _rebuild_fts(self, connection) -> None:
+        """按主表内容整表重建 FTS；失败只告警，不阻断启动。"""
+        if not self._fts_enabled:
+            return
+        try:
+            rows = connection.execute("SELECT id, content FROM memories").fetchall()
+            with connection:
+                connection.execute("DELETE FROM memories_fts")
+                connection.executemany(
+                    "INSERT INTO memories_fts (rowid, tokens) VALUES (?, ?)",
+                    [
+                        (int(mem_id), _fts_content(str(content or "")))
+                        for mem_id, content in rows
+                    ],
+                )
+            if rows:
+                log.info(f"已回填 {len(rows)} 条记忆到 FTS5 索引")
+        except Exception as exc:
+            log.warning(f"记忆 FTS5 回填失败，字面检索暂时不可用：{exc}")
+
+    def _ensure_fts(self) -> None:
+        """主表与 FTS 行数不一致时重建，兜住旧库与手工写入。"""
+        if not self._fts_enabled:
+            return
+        try:
+            connection = getattr(self._db, "_connection", None)
+            if connection is None:
+                return
+            main = int(
+                connection.execute("SELECT count(*) FROM memories").fetchone()[0]
+            )
+            indexed = int(
+                connection.execute("SELECT count(*) FROM memories_fts").fetchone()[0]
+            )
+            if main != indexed:
+                self._rebuild_fts(connection)
+        except Exception as exc:
+            log.warning(f"记忆 FTS5 一致性检查失败：{exc}")
+
+    @staticmethod
+    def _write_vector_tx(cursor, mem_id: int, vector: Any, model: str = "") -> None:
+        """事务内写向量副表（整块覆盖）。"""
+        values = list(vector or [])
+        if np is not None:
+            packed = np.asarray(values, dtype=np.float32).tobytes()
+        else:
+            packed = array.array("f", [float(v) for v in values]).tobytes()
+        cursor.execute(
+            "INSERT INTO memory_vectors (id, model, dim, vec) VALUES (?, ?, ?, ?)"
+            " ON CONFLICT(id) DO UPDATE SET"
+            " model = excluded.model, dim = excluded.dim, vec = excluded.vec",
+            (int(mem_id), str(model or ""), len(values), packed),
+        )
+
+    def _write_fts_tx(self, cursor, mem_id: int, content: str) -> None:
+        """事务内同步 FTS 行；先删后插，更新与新增同一路径。"""
+        if not self._fts_enabled:
+            return
+        cursor.execute("DELETE FROM memories_fts WHERE rowid = ?", (int(mem_id),))
+        cursor.execute(
+            "INSERT INTO memories_fts (rowid, tokens) VALUES (?, ?)",
+            (int(mem_id), _fts_content(content)),
+        )
 
     def _parsed_vector(self, mem_id: int, legacy: str = "") -> Any:
         """取缓存里的向量；未命中就读副表（副表缺失时退回旧 JSON 列）。"""
@@ -516,41 +681,41 @@ class MemoryDB:
                     break
 
             if candidate is None:
-                # Insert new using dict convenience
-                self._table.insert(
-                    {
-                        "content": content,
-                        "embedding": "",
-                        "importance": float(importance),
-                        "decay_rate": float(decay_rate),
-                        "metadata": json.dumps(metadata, ensure_ascii=False),
-                        "created_at": now,
-                        "last_accessed": now,
-                    }
-                )
-                # Retrieve last inserted row: select by created_at and content match is simplest
-                # Note: possible collisions if identical timestamps/content exist, but acceptable for this context
-                res = self._table.select(
-                    "id, content, embedding, importance, decay_rate, metadata, created_at, last_accessed",
-                    "content = '{}'".format(content.replace("'", "''")),
-                )
-                if res:
-                    new_id = int(res[-1][0])
-                    self._vectors_table.insert({"id": new_id, "dim": len(embedding)})
-                    self._write_vector(
-                        new_id, embedding, str(metadata.get(EMBEDDING_MODEL_KEY) or "")
+                meta_text = json.dumps(metadata, ensure_ascii=False)
+                model = str(metadata.get(EMBEDDING_MODEL_KEY) or "")
+                # 主表、向量副表、FTS 必须在同一事务里；lastrowid 直接拿到
+                # 新 id，不再按内容反查（并发写同内容会串行到别的行）。
+                with self._db.transaction() as cursor:
+                    cursor.execute(
+                        "INSERT INTO memories"
+                        " (content, embedding, importance, decay_rate,"
+                        " metadata, created_at, last_accessed)"
+                        " VALUES (?, '', ?, ?, ?, ?, ?)",
+                        (
+                            content,
+                            float(importance),
+                            float(decay_rate),
+                            meta_text,
+                            now,
+                            now,
+                        ),
                     )
-                    res[-1] = (*res[-1][:2], "", *res[-1][3:])
-                    return self._row_to_dict(res[-1])
-                # fallback to scanning all and returning newest
-                rows = self._table.select_all()
-                newest = max(rows, key=lambda r: float(r[6]))
-                self._write_vector(
-                    int(newest[0]),
-                    embedding,
-                    str(metadata.get(EMBEDDING_MODEL_KEY) or ""),
-                )
-                return self._row_to_dict(newest)
+                    new_id = int(cursor.lastrowid)
+                    self._write_vector_tx(cursor, new_id, embedding, model)
+                    self._write_fts_tx(cursor, new_id, content)
+                cache = getattr(self, "_vectors", None)
+                if cache is not None:
+                    cache.pop(new_id, None)
+                return self.get_memory(new_id) or {
+                    "id": new_id,
+                    "content": content,
+                    "embedding": list(embedding or []),
+                    "importance": float(importance),
+                    "decay_rate": float(decay_rate),
+                    "metadata": metadata,
+                    "created_at": now,
+                    "last_accessed": now,
+                }
 
             # Conflict resolution
             row, sim = candidate
@@ -563,25 +728,28 @@ class MemoryDB:
             if merge_strategy == "skip":
                 return self._row_to_dict(row)
             elif merge_strategy == "replace":
-                self._table.update(
-                    {
-                        "content": content,
-                        "embedding": "",
-                        "importance": float(importance),
-                        "decay_rate": float(decay_rate),
-                        "metadata": json.dumps(metadata, ensure_ascii=False),
-                        "last_accessed": now,
-                    },
-                    {"id": mid},
-                )
-                self._write_vector(
-                    mid, embedding, str(metadata.get(EMBEDDING_MODEL_KEY) or "")
-                )
-                res = self._table.select(
-                    "id, content, embedding, importance, decay_rate, metadata, created_at, last_accessed",
-                    {"id": mid},
-                )
-                return self._row_to_dict(res[0])
+                model = str(metadata.get(EMBEDDING_MODEL_KEY) or "")
+                with self._db.transaction() as cursor:
+                    cursor.execute(
+                        "UPDATE memories SET content = ?, embedding = '',"
+                        " importance = ?, decay_rate = ?, metadata = ?,"
+                        " last_accessed = ? WHERE id = ?",
+                        (
+                            content,
+                            float(importance),
+                            float(decay_rate),
+                            json.dumps(metadata, ensure_ascii=False),
+                            now,
+                            mid,
+                        ),
+                    )
+                    self._write_vector_tx(cursor, mid, embedding, model)
+                    self._write_fts_tx(cursor, mid, content)
+                cache = getattr(self, "_vectors", None)
+                if cache is not None:
+                    cache.pop(mid, None)
+                result = self.get_memory(mid)
+                return result if result is not None else self._row_to_dict(row)
             else:  # update / merge
                 if content.strip() and content not in existing_content:
                     merged_content = existing_content + "\n[MERGED]\n" + content
@@ -605,27 +773,28 @@ class MemoryDB:
                     absorbed.append(content)
                     merged_meta["absorbed"] = absorbed[-10:]
 
-                self._table.update(
-                    {
-                        "content": merged_content,
-                        "embedding": "",
-                        "importance": float(merged_importance),
-                        "decay_rate": float(decay_rate),
-                        "metadata": json.dumps(merged_meta, ensure_ascii=False),
-                        "last_accessed": now,
-                    },
-                    {"id": mid},
-                )
-                self._write_vector(
-                    mid,
-                    merged_embedding,
-                    str(merged_meta.get(EMBEDDING_MODEL_KEY) or ""),
-                )
-                res = self._table.select(
-                    "id, content, embedding, importance, decay_rate, metadata, created_at, last_accessed",
-                    {"id": mid},
-                )
-                return self._row_to_dict(res[0])
+                model = str(merged_meta.get(EMBEDDING_MODEL_KEY) or "")
+                with self._db.transaction() as cursor:
+                    cursor.execute(
+                        "UPDATE memories SET content = ?, embedding = '',"
+                        " importance = ?, decay_rate = ?, metadata = ?,"
+                        " last_accessed = ? WHERE id = ?",
+                        (
+                            merged_content,
+                            float(merged_importance),
+                            float(decay_rate),
+                            json.dumps(merged_meta, ensure_ascii=False),
+                            now,
+                            mid,
+                        ),
+                    )
+                    self._write_vector_tx(cursor, mid, merged_embedding, model)
+                    self._write_fts_tx(cursor, mid, merged_content)
+                cache = getattr(self, "_vectors", None)
+                if cache is not None:
+                    cache.pop(mid, None)
+                result = self.get_memory(mid)
+                return result if result is not None else self._row_to_dict(row)
 
     def query_by_vector(
         self,
@@ -724,6 +893,143 @@ class MemoryDB:
 
         scored.sort(key=lambda t: t[0], reverse=True)
         return [m for _, m in scored[:top_k]]
+
+    def query_by_fts(
+        self,
+        query: str,
+        top_k: int = 5,
+        apply_decay: bool = True,
+        chat_id: str | None = None,
+        subject: str | None = None,
+        include_self: bool = True,
+    ) -> list[dict[str, Any]]:
+        """FTS5 字面检索：BM25 排序，专名 / 编号 / 日期比朴素包含可靠。"""
+        if not self._fts_enabled:
+            return []
+        match = _fts_match(query)
+        if not match:
+            return []
+        top_k = max(1, min(int(top_k), 20))
+        scope = str(chat_id) if chat_id is not None else None
+        who = str(subject) if subject is not None else None
+        now = _now()
+        limit = max(20, top_k * 4)
+        try:
+            connection = getattr(self._db, "_connection", None)
+            if connection is None:
+                return []
+            hits = connection.execute(
+                "SELECT rowid, bm25(memories_fts) FROM memories_fts"
+                " WHERE memories_fts MATCH ?"
+                " ORDER BY bm25(memories_fts) LIMIT ?",
+                (match, limit),
+            ).fetchall()
+        except Exception as exc:
+            log.warning(f"记忆字面检索失败，退回关键词：{exc}")
+            return []
+        if not hits:
+            return []
+        scores = {int(rowid): -float(score or 0.0) for rowid, score in hits}
+        ids = ", ".join(str(mem_id) for mem_id in scores)
+        with _lock:
+            rows = self._table.select(
+                "id, content, embedding, importance, decay_rate, metadata,"
+                " created_at, last_accessed",
+                f"id IN ({ids})",
+            )
+        results: list[dict[str, Any]] = []
+        for row in rows:
+            mem = _row_without_embedding(row)
+            if not _passes_scope(mem, scope, who, now, include_self):
+                continue
+            similarity = scores.get(mem["id"], 0.0)
+            if apply_decay:
+                age = now - mem["created_at"]
+                effective = mem["importance"] * math.exp(-mem["decay_rate"] * age)
+            else:
+                effective = mem["importance"]
+            mem["similarity"] = similarity
+            mem["effective_importance"] = effective
+            results.append(mem)
+        results.sort(
+            key=lambda mem: mem["similarity"] * (1.0 + mem["effective_importance"]),
+            reverse=True,
+        )
+        return results[:top_k]
+
+    def query_hybrid(
+        self,
+        query: str,
+        query_embedding: list[float] | None = None,
+        top_k: int = 5,
+        min_similarity: float | None = None,
+        apply_decay: bool = True,
+        chat_id: str | None = None,
+        subject: str | None = None,
+        include_self: bool = True,
+        embedding_model: str | None = None,
+        vector_weight: float = 0.7,
+        lexical_weight: float = 0.3,
+    ) -> list[dict[str, Any]]:
+        """稠密向量 + FTS 字面两轨，各自 min-max 归一后加权融合。
+
+        两轨都只给候选，真正的会话 / 主体 / 归并 / 过期过滤在各自查询里做。
+        没有 FTS 或没有向量时自动退化成单轨，不改变原有调用方语义。
+        """
+        top_k = max(1, min(int(top_k), 20))
+        candidate_limit = max(20, top_k * 4)
+        vector_rows = (
+            self.query_by_vector(
+                query_embedding,
+                top_k=candidate_limit,
+                min_similarity=min_similarity,
+                apply_decay=apply_decay,
+                chat_id=chat_id,
+                subject=subject,
+                include_self=include_self,
+                embedding_model=embedding_model,
+            )
+            if query_embedding
+            else []
+        )
+        lexical_rows = self.query_by_fts(
+            query,
+            top_k=candidate_limit,
+            apply_decay=apply_decay,
+            chat_id=chat_id,
+            subject=subject,
+            include_self=include_self,
+        )
+        if not lexical_rows:
+            return vector_rows[:top_k]
+        if not vector_rows:
+            lexical_scores = {row["id"]: row["similarity"] for row in lexical_rows}
+            normalized = _minmax(lexical_scores)
+            for row in lexical_rows:
+                row["similarity"] = normalized.get(row["id"], 0.0)
+            return lexical_rows[:top_k]
+
+        vector_scores = {row["id"]: row["similarity"] for row in vector_rows}
+        lexical_scores = {row["id"]: row["similarity"] for row in lexical_rows}
+        normalized_vector = _minmax(vector_scores)
+        normalized_lexical = _minmax(lexical_scores)
+
+        merged = {row["id"]: row for row in lexical_rows}
+        merged.update({row["id"]: row for row in vector_rows})
+        results: list[dict[str, Any]] = []
+        for mem_id, row in merged.items():
+            fused = vector_weight * normalized_vector.get(
+                mem_id, 0.0
+            ) + lexical_weight * normalized_lexical.get(mem_id, 0.0)
+            row["similarity"] = fused
+            row["vector_similarity"] = vector_scores.get(mem_id, 0.0)
+            row["lexical_similarity"] = lexical_scores.get(mem_id, 0.0)
+            results.append(row)
+        results.sort(
+            key=lambda mem: mem["similarity"] * (1.0 + mem["effective_importance"]),
+            reverse=True,
+        )
+        return results[:top_k]
 
     def query_by_lexical(
         self,
@@ -859,11 +1165,15 @@ class MemoryDB:
             if tagged != str(expected_model or ""):
                 return False
             meta[EMBEDDING_MODEL_KEY] = str(model_id)
-            self._table.update(
-                {"metadata": json.dumps(meta, ensure_ascii=False)},
-                {"id": mem_id},
-            )
-            self._write_vector(int(mem_id), vector, model_id)
+            with self._db.transaction() as cursor:
+                cursor.execute(
+                    "UPDATE memories SET metadata = ? WHERE id = ?",
+                    (json.dumps(meta, ensure_ascii=False), int(mem_id)),
+                )
+                self._write_vector_tx(cursor, int(mem_id), vector, model_id)
+            cache = getattr(self, "_vectors", None)
+            if cache is not None:
+                cache.pop(int(mem_id), None)
         return True
 
     def unconsolidated_groups(
@@ -1043,12 +1353,17 @@ class MemoryDB:
                     expired_ids.append(int(row[0]))
             if not expired_ids:
                 return 0
-            for mem_id in expired_ids:
-                self._table.delete({"id": mem_id})
-                with contextlib.suppress(Exception):
-                    self._vectors_table.delete({"id": mem_id})
-                cache = getattr(self, "_vectors", None)
-                if cache is not None:
+            with self._db.transaction() as cursor:
+                for mem_id in expired_ids:
+                    cursor.execute("DELETE FROM memories WHERE id = ?", (mem_id,))
+                    cursor.execute("DELETE FROM memory_vectors WHERE id = ?", (mem_id,))
+                    if self._fts_enabled:
+                        cursor.execute(
+                            "DELETE FROM memories_fts WHERE rowid = ?", (mem_id,)
+                        )
+            cache = getattr(self, "_vectors", None)
+            if cache is not None:
+                for mem_id in expired_ids:
                     cache.pop(mem_id, None)
         if expired_ids:
             log.info(f"清理了 {len(expired_ids)} 条过期记忆")

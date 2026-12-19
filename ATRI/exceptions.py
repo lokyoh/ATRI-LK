@@ -82,6 +82,10 @@ class BotRuntimeError(BaseBotException):
     prompt = "机器人运行时错误"
 
 
+class DatabaseMigrationError(BotRuntimeError):
+    prompt = "数据库迁移失败"
+
+
 class EventRuntimeError(BaseBotException):
     prompt = "事件运行错误"
 

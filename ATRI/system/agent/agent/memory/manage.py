@@ -195,7 +195,10 @@ class MemoryManager:
             log.warning(f"记忆查询 embedding 生成失败，退回关键词检索：{exc}")
             return self._lexical_memories(query, top_k, chat_id, subject, degraded=True)
         _, model_id = llm_manager.embedding_identity()
-        rows = self.database.query_by_vector(
+        # 向量 + FTS 字面两轨融合：专名、编号、日期这类只在字面匹配的
+        # 记忆不会被稠密向量漏掉；FTS 不可用时自动退回单轨。
+        rows = self.database.query_hybrid(
+            query,
             vector,
             top_k=top_k,
             min_similarity=min_similarity,

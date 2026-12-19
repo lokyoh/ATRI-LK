@@ -2,6 +2,7 @@ from tortoise import Tortoise
 from tortoise.exceptions import ConfigurationError
 
 from ATRI.bot.statistics import model as statistics_model
+from ATRI.database.migrate import apply_migrations, check_model_schema
 from ATRI.dir import DB_DIR
 from ATRI.log import log
 
@@ -33,6 +34,14 @@ async def run():
         }
     await Tortoise.init(database)
     await Tortoise.generate_schemas()
+    # generate_schemas 只建新表，旧表缺的列靠登记迁移补（S5）。
+    await apply_migrations(tuple(data))
+    for name, models in data.items():
+        try:
+            await check_model_schema(name, models)
+        except Exception as e:
+            # 自检只是提示，不能因为它挡住启动。
+            log.debug(f"数据库结构自检失败：{e!r}")
 
 
 async def init_database():

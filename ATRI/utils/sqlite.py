@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 from sqlite3 import Connection, connect
 
 from ATRI.database.db import DB_DIR
@@ -22,6 +23,7 @@ class Cursor:
                 f"INSERT INTO {self.table_name} ({contents}) VALUES ({placeholder})",
                 values,
             )
+            return self.cursor.lastrowid
         else:
             if isinstance(content, str):
                 pass
@@ -41,6 +43,8 @@ class Cursor:
                 )
             else:
                 raise TypeError
+            return self.cursor.lastrowid
+        return None
 
     def update(
         self, content: str | tuple | list | dict, req: str | tuple | list | dict
@@ -152,7 +156,7 @@ class DBTable:
         value: str | tuple | list | None = None,
     ):
         with self.get_cursor() as cursor:
-            cursor.insert(content, value)
+            return cursor.insert(content, value)
 
     def update(
         self, content: str | tuple | list | dict, req: str | tuple | list | dict
@@ -209,6 +213,24 @@ class DataBase:
             self._connection.commit()
         cursor.close()
         return DBTable(self._connection, table_name)
+
+    @contextmanager
+    def transaction(self):
+        """主表、副表、索引一起写的事务；任一失败整批回滚。
+
+        直接返回游标，调用方用 ``execute`` 写原始 SQL。不要在这个上下文里
+        再调用 ``DBTable.insert/update/delete``——它们会各自提交，破坏原子性。
+        """
+        cursor = self._connection.cursor()
+        try:
+            self._connection.execute("BEGIN IMMEDIATE")
+            yield cursor
+            self._connection.commit()
+        except BaseException:
+            self._connection.rollback()
+            raise
+        finally:
+            cursor.close()
 
     def get_exist_table(self, table_name: str) -> DBTable:
         """获取已存在的表"""

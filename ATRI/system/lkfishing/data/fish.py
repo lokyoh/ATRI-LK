@@ -1,6 +1,7 @@
 import datetime
 import random
 
+from .fortune_bonus import fortune_fish_quality_bonus
 from .lucky_effect import get_fish_quality_bonus
 
 
@@ -72,6 +73,7 @@ class FishData:
                 rand_q += random.randint(0, f_t.fishi_quality)
             rand_q += random.randint(1, int(fish.difficulty * 1.1))
             rand_q += get_fish_quality_bonus(lucky_level)
+            rand_q += fortune_fish_quality_bonus(getattr(user_data, "user_id", None))
             per = 0.25
             if rand_q > fish.difficulty * 3:
                 self.quality = "铱"

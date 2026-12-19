@@ -46,7 +46,9 @@ class UserFarmData:
         log.debug(f"用户{self.id}运气变化{change},现值{self.lucky}")
 
     def get_lucky_level(self) -> int:
-        return get_lucky_tier(self.lucky).level
+        from ATRI.system.fortune.link import farm_lucky_bonus
+
+        return get_lucky_tier(self.lucky + farm_lucky_bonus(self.id)).level
 
     def exp_change(self, num):
         num = self.exp + num

@@ -20,6 +20,7 @@ from .data.exception import FishingException
 from .data.fish import Fish, FishData, FishingItem
 from .data.fishing_rod import FishingRod, fishing_rod_dict
 from .data.fishing_tackle import FishingTackle, fishing_tackle_dict
+from .data.fortune_bonus import fortune_fish_chance_bonus
 from .data.lucky_effect import get_fish_chance_bonus
 from .data.treasure import treasure_manager
 from .data.user import FishingUser, get_fish_user_data
@@ -154,6 +155,7 @@ class FishingController:
         if tackle := user_data.get_fishing_tackle():
             fishi_chance += tackle.fishi_chance
         fishi_chance += get_fish_chance_bonus(lucky_level)
+        fishi_chance += fortune_fish_chance_bonus(user_data.user_id)
         if (len(item_list) != 0 and random.random() > fishi_chance) or len(
             fish_list
         ) == 0:

@@ -105,7 +105,9 @@ class FarmField:
         self.water_date = str(date.today())
 
     def harvesting(self, user_data: UserData, crop_data: CropData, f_user_data):
-        lucky = f_user_data.lucky
+        from ATRI.system.fortune.link import farm_lucky_bonus
+
+        lucky = f_user_data.lucky + farm_lucky_bonus(f_user_data.id)
         harvest_list = crop_data.get_harvest_list(lucky)
         level = f_user_data.get_level_exp()[0]
         # 品质判定依赖 self.data.quality，需在重置田地数据前完成

@@ -18,7 +18,7 @@ from ATRI.system.lkapi.utils.picture import get_pic_from
 from ATRI.system.lkapi.utils.qq import BIND_TIP
 from ATRI.utils.img_editor import IMGEditor
 
-from .fortune_data import get_fortune
+from .link import get_or_create_today_fortune, get_today_fortune
 
 plugin = Service("运势", "亚托莉的运势插件", "0.3.0", Service.ServiceType.ENTERTAINMENT)
 
@@ -57,22 +57,20 @@ async def _(event: QQMessageEvent):
     user_id = event.get_user_id()
     save_dir = os.path.join(PLUGIN_DIR, "fortune")
     save_path = os.path.join(save_dir, f"{user_id}.md")
+    has_record = get_today_fortune(user_id) is not None
+    ft = get_or_create_today_fortune(user_id)
     md_msg = ""
-    if is_today_file(save_path):
+    if has_record and is_today_file(save_path):
         async with await anyio.open_file(save_path, "r", encoding="utf-8") as f:
             md_msg = await f.read()
     else:
         message = MessageBuilder().text("")
-        ft = get_fortune()
         message.text("# 您的今日运势为:")
         message.text(f"## {ft['fortune']}")
         message.text(f"### {'★' * ft['level']}{'☆' * (5 - ft['level'])}")
         message.text(f"{choice(ft['content'])}")
         message.text(f"> 日期: {datetime.now().strftime('%Y年%m月%d日 %H:%M')}")
         message.text("> 仅供娱乐 相信科学 请勿迷信")
-        md_msg = message.done()
-        async with await anyio.open_file(save_path, "w", encoding="utf-8") as f:
-            await f.write(md_msg)
         if lk_util.is_valid_user(user_id):
             state, msg = sign(user_id)
             if state:
@@ -82,6 +80,9 @@ async def _(event: QQMessageEvent):
         else:
             message.text(f"### {BIND_TIP}才能够自动签到哦!")
         md_msg = message.done()
+        os.makedirs(save_dir, exist_ok=True)
+        async with await anyio.open_file(save_path, "w", encoding="utf-8") as f:
+            await f.write(md_msg)
     md = QQMessage.md_msg(md_msg)
     kb = QQMessage.keyboard(content=InlineKeyboardRow(buttons=[BTN_FORTUNE, BTN_MENU]))
     await today_fortune.finish(md + kb)
@@ -89,19 +90,16 @@ async def _(event: QQMessageEvent):
 
 async def get_pic(user_id):
     """获取签到卡片"""
-    f = get_fortune()
-    return await _to_pic(f, user_id)
+    has_record = get_today_fortune(user_id) is not None
+    f = get_or_create_today_fortune(user_id)
+    return await _to_pic(f, user_id, use_cache=has_record)
 
 
-async def _to_pic(f, user_id):
+async def _to_pic(f, user_id, *, use_cache: bool = True):
     save_dir = os.path.join(PLUGIN_DIR, "fortune")
     save_path = os.path.join(save_dir, f"{user_id}.jpg")
-    if os.path.exists(save_path):
-        modification_time = os.path.getmtime(save_path)
-        modification_date = date.fromtimestamp(modification_time)
-        today_date = date.today()
-        if modification_date == today_date:
-            return img_msg_from_path(save_path)
+    if use_cache and is_today_file(save_path):
+        return img_msg_from_path(save_path)
     os.makedirs(save_dir, exist_ok=True)
     (
         IMGEditor(await get_pic_from("local"))

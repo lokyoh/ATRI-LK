@@ -476,6 +476,7 @@ def build_agent_context(
     user_id: str = "",
     level: str = "",
     group_id: str = "",
+    trace_recorder=None,
 ):
     """构造「没有人当场发言」的思考上下文。
 
@@ -509,6 +510,7 @@ def build_agent_context(
         level=level,
         group_id=group_id or (chat_id if user_id else ""),
         is_private=not bool(user_id),
+        trace_recorder=trace_recorder,
     )
     if not user_id and not level:
         # 主动开口没有真实对话人：按内部 system 求值，保留完整工具能力。
@@ -577,21 +579,35 @@ async def run_agent_once(
     :param level: 定时任务委托人创建任务时的权限等级
     :param group_id: 委托人所在的群
     """
-    from ..brain import ThinkingModel
+    from ATRI import trace as msg_trace
 
-    args, synthetic, history_list, fallback, chat_msg = build_agent_context(
-        chat_id, bot, cue, user_id, level=level, group_id=group_id
-    )
-    await ThinkingModel().thinking(
-        args,
-        synthetic,
-        history_list,
-        "",
-        fallback,
-        chat_msg,
-        sender,
-        mode=mode,
-    )
+    from ..brain import ThinkingModel
+    from ..llm.usage import bind as bind_usage
+
+    recorder = msg_trace.new(service=f"agent.{mode}")
+    with msg_trace.use(recorder), bind_usage(chat_id, user_id):
+        try:
+            args, synthetic, history_list, fallback, chat_msg = build_agent_context(
+                chat_id,
+                bot,
+                cue,
+                user_id,
+                level=level,
+                group_id=group_id,
+                trace_recorder=recorder,
+            )
+            await ThinkingModel().thinking(
+                args,
+                synthetic,
+                history_list,
+                "",
+                fallback,
+                chat_msg,
+                sender,
+                mode=mode,
+            )
+        finally:
+            recorder.finish(mode)
 
 
 async def compose_opening(chat_id: str, bot, opening: Opening):

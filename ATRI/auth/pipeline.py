@@ -3,9 +3,10 @@ import time
 from nonebot.adapters import Bot, Event
 from nonebot.exception import IgnoredException
 from nonebot.matcher import Matcher
-from nonebot.message import event_postprocessor, run_preprocessor
+from nonebot.message import event_postprocessor, event_preprocessor, run_preprocessor
 from nonebot.typing import T_State
 
+from ATRI import trace as msg_trace
 from ATRI.bot import withdraw
 from ATRI.log import log
 from ATRI.service import ServiceTools
@@ -19,14 +20,33 @@ from .snapshot import AuthSnapshot, build_snapshot, event_group_id, event_user_i
 
 log.debug("鉴权流水线已加载：GlobalStatus / BotStatus / 服务配置检查已接管")
 
+
+@event_preprocessor
+async def trace_preprocessor(state: T_State) -> None:
+    """为每个事件创建 trace_id。
+
+    event preprocessor 拿到的 ``state`` 才是事件级的；matcher 的
+    run preprocessor 拿到的是一份浅拷贝，在那里新建会各记各的。
+    """
+    msg_trace.from_state(state)
+
+
+@event_postprocessor
+async def trace_postprocessor(state: T_State) -> None:
+    """事件结束写一条 trace 汇总。"""
+    msg_trace.finish_state(state)
+
+
 _STAGE_LABELS = {
     "global": "GlobalStatus",
     "bot": "BotStatus",
     "service": "Service",
+    "rate": "RateLimit",
     "malicious": "Malicious",
 }
 
 _SEEN_KEY = "atri_auth_seen_services"
+_RATE_KEY = "atri_auth_rate_checked"
 _SLOT_KEY = "atri_auth_concurrency_slots"
 _PROMPT_SERVICE = "__deny_prompt__"
 _PROMPT_FALLBACK = "这个操作现在不可用。"
@@ -49,6 +69,7 @@ _DENY_PROMPTS: dict[BlockReason, str] = {
     BlockReason.SERVICE_CD: "太快了，稍后再试。",
     BlockReason.SERVICE_LIMIT: "使用太频繁了，休息一下吧。",
     BlockReason.SERVICE_BUSY: "上一个请求还没处理完。",
+    BlockReason.MESSAGE_RATE: "发得太快了，慢一点。",
     BlockReason.MALICIOUS_BAN: "触发太频繁，已被临时封禁。",
 }
 
@@ -66,7 +87,10 @@ def route_gate(event: Event, bot: Bot) -> bool:
 
 
 def _record(
-    snapshot: AuthSnapshot, result: PolicyResult, duration_ms: float = 0.0
+    snapshot: AuthSnapshot,
+    result: PolicyResult,
+    duration_ms: float = 0.0,
+    trace_id: str = "",
 ) -> None:
     auth_trace.trace_buffer.record(
         decision=result.decision.value,
@@ -77,6 +101,7 @@ def _record(
         user_id=snapshot.user_id,
         group_id=snapshot.group_id,
         duration_ms=duration_ms,
+        trace_id=trace_id or None,
     )
 
 
@@ -124,9 +149,18 @@ async def _deny(
     result: PolicyResult,
     settings: auth_settings.AuthSettings,
     duration_ms: float = 0.0,
+    recorder: msg_trace.TraceRecorder | None = None,
 ) -> None:
     """统一的拒绝出口：记录追踪、按需提示，然后抛 ``IgnoredException``。"""
-    _record(snapshot, result, duration_ms)
+    if recorder is not None:
+        reason_text = result.reason.value if result.reason is not None else "unknown"
+        recorder.add_span("auth", duration_ms, ok=False, detail=reason_text)
+    _record(
+        snapshot,
+        result,
+        duration_ms,
+        trace_id=recorder.trace_id if recorder is not None else "",
+    )
     await _send_deny_prompt(bot, event, snapshot, result, settings)
     label = _STAGE_LABELS.get(result.stage, result.stage)
     reason = result.reason.value if result.reason is not None else "unknown"
@@ -226,6 +260,17 @@ async def auth_preprocessor(
     withdraw.set_delay(0.0)
 
     snapshot = build_snapshot(event, bot, matcher)
+    recorder = msg_trace.from_state(
+        state, service=snapshot.matcher_label or snapshot.service or ""
+    )
+    recorder.note(
+        "auth",
+        "enter",
+        detail=snapshot.describe(),
+        bot_id=snapshot.bot_id,
+        user_id=snapshot.user_id,
+        group_id=snapshot.group_id,
+    )
 
     def elapsed_ms() -> float:
         return (time.perf_counter() - started) * 1000
@@ -236,22 +281,38 @@ async def auth_preprocessor(
 
     malicious = await _check_malicious(snapshot, config)
     if malicious is not None:
-        await _deny(bot, event, snapshot, malicious, config, elapsed_ms())
+        await _deny(
+            bot, event, snapshot, malicious, config, elapsed_ms(), recorder=recorder
+        )
 
-    result = evaluate(snapshot, consume=consume)
+    # 限流是**事件级**的：同一事件可能命中多个 matcher，只计一次。
+    rate_consume = not bool(state.get(_RATE_KEY))
+    result = evaluate(
+        snapshot,
+        consume=consume,
+        rate_settings=config,
+        rate_consume=rate_consume,
+    )
     if result.denied:
-        await _deny(bot, event, snapshot, result, config, elapsed_ms())
+        await _deny(
+            bot, event, snapshot, result, config, elapsed_ms(), recorder=recorder
+        )
 
+    if rate_consume:
+        state[_RATE_KEY] = True
     if consume and service:
         seen.add(service)
 
     busy = _acquire_slot(snapshot, state)
     if busy is not None:
         result = PolicyResult(Decision.DENY, busy, "service", snapshot.describe())
-        await _deny(bot, event, snapshot, result, config, elapsed_ms())
+        await _deny(
+            bot, event, snapshot, result, config, elapsed_ms(), recorder=recorder
+        )
 
     _apply_withdraw_delay(snapshot, state)
-    _record(snapshot, result, elapsed_ms())
+    recorder.add_span("auth", elapsed_ms())
+    _record(snapshot, result, elapsed_ms(), trace_id=recorder.trace_id)
 
 
 @event_postprocessor

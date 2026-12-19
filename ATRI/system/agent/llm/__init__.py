@@ -97,6 +97,7 @@ def load_models_from_config():
                         cache_field=cache_field,
                         cache_field_locked=bool(spec.cache_field),
                         stream=m.stream,
+                        modalities=list(m.modalities),
                     )
                     llm_manager.register_model(model=model, model_type=t)
                 except Exception as e:

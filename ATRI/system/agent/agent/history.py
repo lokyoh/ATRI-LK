@@ -1,3 +1,4 @@
+import asyncio
 import contextlib
 import hashlib
 import io
@@ -9,7 +10,6 @@ from typing import ClassVar
 
 from nonebot.adapters.onebot.v11 import Message
 from nonebot.adapters.onebot.v11 import MessageSegment as OnebotMessageSegment
-from nonebot.adapters.onebot.v11.event import Reply
 
 from ATRI.log import log
 from ATRI.utils.datetime import now, now_timestamp
@@ -18,6 +18,7 @@ from ATRI.utils.model import BaseModel
 
 from ..config import config
 from ..llm.model import ModelRequestError
+from .context.budget import compress_history
 from .database import img_table
 from .util import get_name
 
@@ -210,14 +211,163 @@ class ImageMessageSegment(MessageSegment):
         return f"[图片:{self.data['desp']}]"
 
 
+#: 引用消息最多向上解析几层；再深就只保留占位，避免一条引用链把整轮拖住。
+REPLY_MAX_DEPTH = 2
+#: OneBot ``get_msg`` 的超时；平台慢时宁可没有原文。
+REPLY_FETCH_TIMEOUT = 3.0
+REPLY_FALLBACK = "[引用了某条消息]"
+
+
+def _reply_field(data, key, default=None):
+    """兼容 pydantic 模型与原始 dict 两种 reply 数据。"""
+    if isinstance(data, dict):
+        return data.get(key, default)
+    return getattr(data, key, default)
+
+
+def _reply_message_id(segment) -> str:
+    data = getattr(segment, "data", None)
+    for key in ("id", "message_id", "msg_id"):
+        value = _reply_field(data, key)
+        if value not in (None, ""):
+            return str(value)
+    return ""
+
+
+def _reply_sender_info(data) -> dict | None:
+    sender = _reply_field(data, "sender")
+    if sender is None:
+        return None
+    user_id = _reply_field(sender, "user_id") or _reply_field(sender, "id")
+    nickname = (
+        _reply_field(sender, "card")
+        or _reply_field(sender, "nickname")
+        or _reply_field(sender, "name")
+    )
+    if user_id in (None, "") and not nickname:
+        return None
+    return {"user_id": user_id, "nickname": nickname}
+
+
+def _as_message(raw):
+    """把 ``get_msg`` / reply 段里的原始消息统一成适配器 ``Message``。"""
+    if raw is None or isinstance(raw, str | Message):
+        return raw
+    if isinstance(raw, list):
+        try:
+            return Message(
+                [
+                    OnebotMessageSegment(seg["type"], seg.get("data") or {})
+                    if isinstance(seg, dict)
+                    else seg
+                    for seg in raw
+                ]
+            )
+        except Exception as exc:
+            log.debug(f"原始消息转换失败：{exc}")
+            return None
+    return None
+
+
+def _reply_prefix(sender: dict, self_id, text: str) -> str:
+    user_id = str(sender.get("user_id") or "")
+    nickname = str(sender.get("nickname") or "某人")
+    if user_id and str(self_id) == user_id:
+        label = "你"
+    elif user_id:
+        label = f"{nickname} id:{user_id}"
+    else:
+        label = nickname
+    return f"[回复 {label} [{text}]]"
+
+
+async def _attach_reply(instance: "LLMMessage", segment, self_id, chat_id) -> None:
+    """解析引用段：能直接拿到原文就立刻拼好，否则只记下 id 延迟拉取。
+
+    OneBot 的 reply 段通常只有 ``id``，原文要额外调 ``get_msg``；这一步
+    放到 :meth:`LLMMessage.get_message` 里做，避免每条历史消息都同步等平台。
+    拿不到时统一退化为 ``[引用了某条消息]``，绝不抛异常。
+    """
+    data = getattr(segment, "data", None)
+    reply_id = _reply_message_id(segment)
+    raw = _reply_field(data, "message")
+    sender = _reply_sender_info(data)
+    if raw and sender is not None:
+        try:
+            msg = await LLMMessage.create(self_id, _as_message(raw), None, chat_id)
+        except Exception as exc:
+            log.warning(f"引用消息解析失败：{exc}")
+            msg = None
+        if msg is not None:
+            instance.reply = _reply_prefix(sender, self_id, msg.get_message_str())
+            instance.reply_id = reply_id
+            return
+    if reply_id:
+        instance.reply_id = reply_id
+        instance.reply_self_id = str(self_id or "")
+        instance.reply_chat_id = chat_id
+    else:
+        instance.reply = REPLY_FALLBACK
+
+
+async def _fetch_reply_prefix(
+    bot, reply_id: str, self_id: str, chat_id, depth: int
+) -> str:
+    """用 OneBot ``get_msg`` 拉一条引用原文；任何失败都降级为占位。"""
+    if bot is None or depth >= REPLY_MAX_DEPTH:
+        return REPLY_FALLBACK
+    getter = getattr(bot, "get_msg", None)
+    if not callable(getter):
+        return REPLY_FALLBACK
+    try:
+        payload = await asyncio.wait_for(
+            getter(message_id=int(reply_id)), timeout=REPLY_FETCH_TIMEOUT
+        )
+    except Exception as exc:
+        log.debug(f"拉取引用消息 {reply_id} 失败，降级为占位：{exc}")
+        return REPLY_FALLBACK
+    if not isinstance(payload, dict):
+        dump = getattr(payload, "model_dump", None)
+        payload = dump() if callable(dump) else {}
+    sender = payload.get("sender") or {}
+    raw = payload.get("message") or payload.get("raw_message") or ""
+    if not raw:
+        return REPLY_FALLBACK
+    try:
+        msg = await LLMMessage.create(self_id, _as_message(raw), None, chat_id)
+        text = await msg.get_message(bot, depth + 1)
+    except Exception as exc:
+        log.debug(f"引用消息内容解析失败（{reply_id}）：{exc}")
+        return REPLY_FALLBACK
+    return _reply_prefix(sender, self_id, text)
+
+
 class LLMMessage:
     def __init__(self, chat_id, message: list | None = None, reply: str = ""):
         self.message = [] if message is None else message
         self.chat_id = chat_id
         self.reply = reply
+        #: 引用段只拿到 id 时先记在这里，``get_message`` 里再按需拉原文。
+        self.reply_id = ""
+        self.reply_self_id = ""
+        self.reply_chat_id = chat_id
+
+    async def resolve_reply(self, bot, depth: int = 0) -> str:
+        if self.reply:
+            return self.reply
+        if not self.reply_id:
+            return ""
+        self.reply = await _fetch_reply_prefix(
+            bot,
+            self.reply_id,
+            self.reply_self_id,
+            self.reply_chat_id,
+            depth,
+        )
+        return self.reply
 
     @classmethod
-    async def create(cls, self_id, message: Message | str, mid, chat_id):
+    async def create(cls, self_id, message: Message | str, mid, chat_id, bot=None):
         instance = cls(chat_id)
         img_count = 0
         if isinstance(message, str):
@@ -443,60 +593,27 @@ class LLMMessage:
                     instance.message.append(MessageSegment("[合并转发]"))
                 continue
             elif segment.type == "atri_reply" or segment.type == "reply":
-                reply_msg = None
-                try:
-                    if segment.type == "reply":
-                        # 传统的reply需要获取原消息，搁置
-                        # f_msg = segment.data["message"]
-                        # f_msg_obj = Message()
-                        # for f_msg_seg in f_msg:
-                        #     f_msg_obj.append(
-                        #         OnebotMessageSegment(
-                        #             f_msg_seg["type"], f_msg_seg["data"]
-                        #         )
-                        #     )
-                        # reply_message = f_msg_obj
-                        # reply_sender = segment.data["sender"]
-                        continue
-                    else:
-                        reply_data: Reply = segment.data
-                        reply_message = reply_data.message
-                        reply_sender = {
-                            "user_id": reply_data.sender.user_id,
-                            "nickname": reply_data.sender.nickname,
-                        }
-                    reply_msg = await LLMTempMessage.create(
-                        self_id,
-                        reply_message,
-                        chat_id,
-                        reply_sender,
-                    )
-                except Exception as e:
-                    log.warning(f"回复消息处理错误：{e}")
-                    log.debug(f"消息内容：{segment.data}")
-                if reply_msg is not None:
-                    r_s = f"{reply_msg.nickname} id:{reply_msg.user_id}"
-                    if str(reply_msg.self_id) == reply_msg.user_id:
-                        r_s = "你"
-                    instance.reply = f"[回复 {r_s} [{reply_msg.get_message_str()}]]"
+                await _attach_reply(instance, segment, self_id, chat_id)
             else:
                 log.info(f"未支持的消息类型：{segment.type}")
                 log.debug(f"消息内容：{segment.data}")
                 instance.message.append(MessageSegment(f"[消息类型:{segment.type}]"))
         return instance
 
-    async def get_message(self, bot) -> str:
+    async def get_message(self, bot, depth: int = 0) -> str:
         msgs = [await m.get_msg(bot) for m in self.message]
         str_msg = "".join(msgs)
-        if self.reply:
-            str_msg = self.reply + str_msg
+        prefix = await self.resolve_reply(bot, depth)
+        if prefix:
+            str_msg = prefix + str_msg
         return str_msg
 
     def get_message_str(self) -> str:
         msgs = [m.get_msg_str() for m in self.message]
         str_msg = "".join(msgs)
-        if self.reply:
-            str_msg = self.reply + str_msg
+        prefix = self.reply or (REPLY_FALLBACK if self.reply_id else "")
+        if prefix:
+            str_msg = prefix + str_msg
         return str_msg
 
 
@@ -586,7 +703,9 @@ async def get_history_messages(
     messages = list(fallback_history)
     messages.extend([await history.get_message(bot) for history in history_list])
     history_limit = max(0, config.get("max_history") - 1)
-    return messages[-history_limit:] if history_limit else []
+    messages = messages[-history_limit:] if history_limit else []
+    # 条数控制之后再看 token：30 条长消息照样会顶穿窗口。
+    return await compress_history(messages)
 
 
 class HistoryNode(BaseModel):

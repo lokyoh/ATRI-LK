@@ -39,6 +39,21 @@ class ATRIAgent:
     async def chat(
         cls, chat_sender: ChatSender, message: Message | str, args: ChatArgs
     ):
+        """入口：把这条消息的 trace 绑到当前任务上下文。"""
+        from ATRI import trace as msg_trace
+
+        from ..llm.usage import bind as bind_usage
+
+        with (
+            msg_trace.use(getattr(args, "trace_recorder", None)),
+            bind_usage(getattr(args, "chat_id", ""), getattr(args, "user_id", "")),
+        ):
+            await cls._chat_entry(chat_sender, message, args)
+
+    @classmethod
+    async def _chat_entry(
+        cls, chat_sender: ChatSender, message: Message | str, args: ChatArgs
+    ):
         chat_message = await TempHisManager.add_message(message, args)
         if chat_message.message is None:
             return

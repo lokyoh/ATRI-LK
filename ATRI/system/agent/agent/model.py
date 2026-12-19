@@ -13,6 +13,8 @@ class ChatArgs:
         group_id: str = "",
         is_private: bool = False,
         role: str = "",
+        trace_recorder=None,
+        reply_to_message_id: str = "",
     ):
         self.bot = bot
         self.chat_id = chat_id
@@ -25,6 +27,15 @@ class ChatArgs:
         self.group_id = str(group_id or "")
         self.is_private = bool(is_private)
         self.role = str(role or "")
+        #: S4：这条消息的 trace 记录器；定时任务/主动开口也会自己生成一个。
+        self.trace_recorder = trace_recorder
+        #: S9：触发本轮回复的消息 id；发送引用回复时需要（仅 OneBot）。
+        self.reply_to_message_id = str(reply_to_message_id or "")
+
+    @property
+    def trace_id(self) -> str:
+        recorder = self.trace_recorder
+        return recorder.trace_id if recorder is not None else ""
 
     def is_force_chat(self):
         return (not self.skip_chat) and self.skip_judgment

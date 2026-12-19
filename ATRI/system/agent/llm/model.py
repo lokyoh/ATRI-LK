@@ -15,8 +15,10 @@ from ATRI.exceptions import str_traceback
 from ..utils import log, request
 from .contents import LLMContents, LLMMessages
 from .log import log_llm_call
+from .provider import default_modalities
 from .retry import call_with_retry, classify, describe
 from .token import MTYM, TokenUsage
+from .usage import current as current_usage
 
 NO_MODEL_ERR = "没有可用的模型"
 ALL_MODEL_RESP_ERR = "所有模型请求失败"
@@ -108,6 +110,7 @@ class LLMModel:
         cache_field: str = "",
         cache_field_locked: bool = False,
         stream: bool = False,
+        modalities: list[str] | None = None,
     ):
         """
         :param name: 模型唯一标识名称
@@ -135,6 +138,8 @@ class LLMModel:
         """供应商定死了字段"""
         self.stream: bool = bool(stream)
         """流式输出"""
+        self.modalities: list[str] = list(modalities or [])
+        """能力声明；空列表表示等 ``register_model`` 按类型推导"""
 
     async def call(
         self, content: str | LLMContents | list | Any, cache_key: str | None = None
@@ -313,6 +318,8 @@ class SlotSpec:
     """AgentConfig 里选模型的字段名"""
     capabilities: tuple[str, ...]
     """可选能力类型，第一个是默认"""
+    modality: str = "text"
+    """该使用点必需的输入/输出模态；不满足的模型会在选型时跳过"""
 
 
 SLOT_SPECS: tuple[SlotSpec, ...] = (
@@ -325,12 +332,32 @@ SLOT_SPECS: tuple[SlotSpec, ...] = (
     SlotSpec("outfit", "着装", "model_outfit", ("general",)),
     SlotSpec("home", "家", "model_home", ("general",)),
     SlotSpec("summary", "总结", "model_summary", ("general",)),
-    SlotSpec("vision", "图片理解", "model_image", ("image", "general")),
-    SlotSpec("embedding", "向量", "model_embedding", ("embedding",)),
-    SlotSpec("tts", "语音", "model_tts", ("tts",)),
+    SlotSpec("vision", "图片理解", "model_image", ("image", "general"), "image"),
+    SlotSpec("embedding", "向量", "model_embedding", ("embedding",), "text"),
+    SlotSpec("tts", "语音", "model_tts", ("tts",), "audio"),
 )
 
 SLOTS: dict[str, SlotSpec] = {spec.key: spec for spec in SLOT_SPECS}
+
+
+def estimate_text_tokens(content: Any) -> int:
+    """粗估文本 token 数：CJK 按字，其余按 4 字符。
+
+    embedding / TTS 的供应商响应通常没有 usage，只能本地估算；宁可标成
+    ``estimated``，也不要让这两类调用在用量表里完全消失。
+    """
+    if isinstance(content, str):
+        text = content
+    else:
+        try:
+            text = json.dumps(content, ensure_ascii=False, default=str)
+        except Exception:
+            text = str(content)
+    if not text:
+        return 0
+    cjk = sum(1 for char in text if "\u4e00" <= char <= "\u9fff")
+    other = max(0, len(text) - cjk)
+    return cjk + (other + 3) // 4
 
 
 def cache_identity(app_id: str = "", device_id: str = "") -> str | None:
@@ -389,10 +416,23 @@ class LLMManager:
     def get_preferred(self, slot: str) -> str:
         return self._preferred.get(str(slot), "")
 
+    def model_supports(self, model_name: str, modality: str) -> bool:
+        """模型是否声明支持某个模态。
+
+        ``modalities`` 留空时在 ``register_model`` 里按类型推导，所以这里
+        只需要看结果；模型不存在一律视为不支持。
+        """
+        model = self._models.get(str(model_name))
+        if model is None:
+            return False
+        return str(modality) in (getattr(model, "modalities", None) or [])
+
     def model_fits_slot(self, model_name: str, slot: str) -> bool:
-        """这个模型能否被该使用点使用——只看能力类型，不看用途。"""
+        """这个模型能否被该使用点使用——能力类型与模态都要满足。"""
         spec = SLOTS.get(str(slot))
         if spec is None:
+            return False
+        if not self.model_supports(model_name, spec.modality):
             return False
         return any(
             model_name in (self._typed_models.get(cap) or [])
@@ -405,11 +445,22 @@ class LLMManager:
         """
         if model.name in self._models:
             log.warning(f"模型 {model.name} 已存在，将被覆盖")
+        if not getattr(model, "modalities", None):
+            # 同一个模型可以注册到多个类型；未显式声明时把各类型默认能力
+            # 合并起来，避免后一次注册把前一次的 image/audio 能力覆盖掉。
+            previous = self._models.get(model.name)
+            inherited = list(getattr(previous, "modalities", None) or [])
+            model.modalities = list(
+                dict.fromkeys(inherited + default_modalities(model_type))
+            )
         self._models[model.name] = model
         if model_type not in self._typed_models:
             self._typed_models[model_type] = []
         self._typed_models[model_type].append(model.name)
-        log.info(f"已注册模型 {model.name} (类型: {model_type})")
+        log.info(
+            f"已注册模型 {model.name} (类型: {model_type}, "
+            f"能力: {'/'.join(model.modalities)})"
+        )
 
     def get_model(self, name: str) -> LLMModel | None:
         """
@@ -436,6 +487,8 @@ class LLMManager:
         content: str | LLMContents | list | Any,
         event: str = "未知调度",
         cache_key: str | None = None,
+        *,
+        slot: str = "",
     ) -> LLMResponse:
         """
         调用指定名称的模型，传入调用参数
@@ -485,8 +538,32 @@ class LLMManager:
                 f"耗时={duration:.3f}s | Tokens: {resp.usage} | 成功"
             )
             usage = resp.usage
+            chat_id, user_id = current_usage()
             if isinstance(usage, TokenUsage):
-                MTYM.add_usage(m_name, event, usage)
+                MTYM.add_usage(
+                    m_name,
+                    event,
+                    usage,
+                    chat_id=chat_id,
+                    user_id=user_id,
+                    slot=slot,
+                )
+            elif model_type in (ModelType.EMBEDDING.value, ModelType.TTS.value):
+                # 供应商不返回 usage 的两类调用：按输入估算，并标记 estimated。
+                estimated = estimate_text_tokens(content)
+                MTYM.add_usage(
+                    m_name,
+                    event,
+                    TokenUsage(
+                        prompt_tokens=estimated,
+                        output_tokens=0,
+                        cache_hit_tokens=0,
+                    ),
+                    chat_id=chat_id,
+                    user_id=user_id,
+                    slot=slot,
+                    estimated=True,
+                )
             if isinstance(resp, LLMResponse) and not resp.model:
                 resp.model = m_name
             return resp
@@ -521,6 +598,7 @@ class LLMManager:
         event: str = "未知调度",
         slot: str = "",
         app_id: str = "",
+        modality: str | None = None,
     ) -> LLMResponse:
         """调用指定能力类型的模型，按使用点选型。
 
@@ -529,14 +607,27 @@ class LLMManager:
 
         :param slot: 使用点标识，用于选型（哪个模型），不参与缓存标识。
         :param app_id: 调用方标识，缓存的唯一外部输入；空 = 不发缓存标识。
+        :param modality: 必需模态；不满足的模型跳过，错误里说明原因。
         :return: 模型的响应；``resp.model`` 回填的是**注册名**，
             需要真实模型 id 时用 ``llm_manager.get_model(resp.model).model``。
         """
         type_key: str = model_type.value
-        models = self.get_models(type_key)
-        if not models:
+        all_models = self.get_models(type_key)
+        if not all_models:
             log.warning(f"没有找到类型为 '{type_key}' 的模型")
             raise ModelRequestError(NO_MODEL_ERR)
+
+        models = [
+            model
+            for model in all_models
+            if modality is None or self.model_supports(model.name, modality)
+        ]
+        skipped = [model.name for model in all_models if model not in models]
+        if not models:
+            detail = f"已跳过：{'、'.join(skipped)}" if skipped else "没有候选"
+            raise ModelRequestError(
+                f"没有支持 {modality} 能力的 {type_key} 模型（{detail}）"
+            )
 
         preferred = self._preferred.get(slot, "") if slot else ""
         candidates = [m for m in models if m.name == preferred] or list(models)
@@ -556,7 +647,14 @@ class LLMManager:
         for model in candidates:
             try:
                 return await call_with_retry(
-                    partial(self.call_model, model, content, event, cache_key)
+                    partial(
+                        self.call_model,
+                        model,
+                        content,
+                        event,
+                        cache_key,
+                        slot=slot,
+                    )
                 )
             except Exception as exc:
                 failures.append(f"{model.name}（{classify(exc).value}）{describe(exc)}")
@@ -613,25 +711,33 @@ class LLMManager:
         if spec is None:
             return ""
         preferred = self._preferred.get(spec.key, "")
-        if preferred and preferred in self._models:
+        if preferred and self.model_fits_slot(preferred, spec.key):
             for capability in spec.capabilities:
                 if preferred in (self._typed_models.get(capability) or []):
                     return capability
         for capability in spec.capabilities:
-            if self.get_models(capability):
+            if any(
+                self.model_supports(model.name, spec.modality)
+                for model in self.get_models(capability)
+            ):
                 return capability
         return ""
 
     def model_for_slot(self, slot: str) -> LLMModel | None:
         """某使用点最终会用到的模型；该使用点没有任何可用模型时返回 None。"""
-        capability = self.capability_for_slot(slot)
+        spec = SLOTS.get(str(slot))
+        if spec is None:
+            return None
+        capability = self.capability_for_slot(spec.key)
         if not capability:
             return None
-        preferred = self._preferred.get(str(slot), "")
-        if preferred and self._models.get(preferred):
+        preferred = self._preferred.get(spec.key, "")
+        if preferred and self.model_fits_slot(preferred, spec.key):
             return self._models[preferred]
-        models = self.get_models(capability)
-        return models[0] if models else None
+        for model in self.get_models(capability):
+            if self.model_supports(model.name, spec.modality):
+                return model
+        return None
 
     async def call_agent(
         self,
@@ -648,5 +754,10 @@ class LLMManager:
         if not capability:
             raise AgentModelMissingError(ModelType.GENERAL, spec.label)
         return await self.call_model_by_type(
-            ModelType(capability), content, event, slot=spec.key, app_id=app_id
+            ModelType(capability),
+            content,
+            event,
+            slot=spec.key,
+            app_id=app_id,
+            modality=spec.modality,
         )

@@ -25,6 +25,12 @@ class AuthSettings(BaseModel):
     malicious_mode: Literal["off", "blacklist", "whitelist"] = "blacklist"
     malicious_services: list[str] = Field(default_factory=list)
 
+    #: 消息级限流：默认按用户 10 秒 20 条，挡住刷屏把每条都送进思考循环。
+    rate_limit_enabled: bool = True
+    rate_limit_scope: Literal["user", "group", "global"] = "user"
+    rate_limit_window: float = 10.0
+    rate_limit_max: int = 20
+
 
 def _write_default() -> None:
     try:

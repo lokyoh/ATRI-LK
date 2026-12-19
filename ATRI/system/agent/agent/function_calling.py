@@ -54,6 +54,7 @@ class FunctionCallingData:
         current_history: History | None = None,
         bot=None,
         permission: PermissionContext | None = None,
+        reply_to_message_id: str = "",
     ):
         self.sender_id = sender_id
         self.chat_id = chat_id
@@ -62,6 +63,8 @@ class FunctionCallingData:
         self.current_history = current_history
         self._bot = bot
         self.permission = permission or _context_for(sender_id, chat_id, bot)
+        #: S9：本条消息的 id；开启引用回复时第一条输出会带上它。
+        self.reply_to_message_id = str(reply_to_message_id or "")
 
     @property
     def bot(self):

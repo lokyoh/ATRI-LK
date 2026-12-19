@@ -27,4 +27,6 @@ class BlockReason(str, Enum):
     SERVICE_LIMIT = "service_limit"
     SERVICE_BUSY = "service_busy"
 
+    MESSAGE_RATE = "message_rate"
+
     MALICIOUS_BAN = "malicious_ban"

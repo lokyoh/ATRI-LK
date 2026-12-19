@@ -81,8 +81,9 @@ def test_preference_rejects_wrong_capability(manager):
 
 def test_vision_accepts_general_or_image(manager):
     assert manager.model_for_slot("vision").name == "i1"
-    assert manager.set_preferred("vision", "g1") is True
-    assert manager.model_for_slot("vision").name == "g1"
+    # S6：通用模型默认没有 image 能力，不能拿纯文本模型兜底图片。
+    assert manager.set_preferred("vision", "g1") is False
+    assert manager.model_for_slot("vision").name == "i1"
 
 
 def test_slot_without_capability_is_missing(manager):

@@ -28,6 +28,46 @@ def validate_api_key(value: str) -> str:
     return value
 
 
+MODALITIES: tuple[str, ...] = ("text", "image", "audio", "tool")
+"""模型能处理的输入/输出模态。"""
+
+MODEL_TYPE_MODALITIES: dict[str, tuple[str, ...]] = {
+    "general": ("text", "tool"),
+    "image": ("text", "image"),
+    "tts": ("audio",),
+    "embedding": ("text",),
+    "sys1": ("text",),
+}
+"""没有显式声明时，按模型类型推导出的能力。"""
+
+
+def default_modalities(model_type: str) -> list[str]:
+    """该类型模型默认具备的能力；未知类型按纯文本处理。"""
+    return list(MODEL_TYPE_MODALITIES.get(str(model_type), ("text",)))
+
+
+def normalize_modalities(value: str | list[str] | None) -> list[str]:
+    """规范化能力声明：去重、转小写，非空但含未知项时报错。"""
+    if value is None:
+        return []
+    if isinstance(value, str):
+        items: list[str] = [value]
+    elif isinstance(value, tuple | set | list):
+        items = [str(item) for item in value]
+    else:
+        raise ValueError("modalities 必须是字符串或字符串列表")
+    result: list[str] = []
+    for item in items:
+        name = item.strip().lower()
+        if not name:
+            continue
+        if name not in MODALITIES:
+            raise ValueError(f"未知的模型能力 {item!r}；可选：{'、'.join(MODALITIES)}")
+        if name not in result:
+            result.append(name)
+    return result
+
+
 def normalize_model_type(value: str | list[str] | None) -> list[str]:
     """规范化模型类型：单值/列表统一成列表。"""
     if value is None:
@@ -226,6 +266,8 @@ class LLMModel(BaseModel):
     model: str = ""
     temperature: float = 0.7
     type: str | list[str] = ""
+    modalities: list[str] = Field(default_factory=list)
+    """模型能力声明；留空时按 type 推导，见 ``default_modalities``"""
     api_key: str | list[str] = ""
     """选择的密钥名称；为空表示使用 provider 的第一个密钥"""
     pricing: ModelPricing | None = None
@@ -256,6 +298,11 @@ class LLMModel(BaseModel):
         if not normalized:
             return ""
         return normalized[0] if len(normalized) == 1 else normalized
+
+    @field_validator("modalities", mode="before")
+    @classmethod
+    def validate_modalities(cls, value: Any) -> list[str]:
+        return normalize_modalities(value)
 
     @field_validator("api_key", mode="before")
     @classmethod

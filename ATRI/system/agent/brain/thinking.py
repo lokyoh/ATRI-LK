@@ -50,6 +50,83 @@ def _burst_count(history_list: list[History], user_id: str) -> int:
     return count
 
 
+async def _finish_turn(
+    *,
+    chat_id: str,
+    user_id: str,
+    sender,
+    outbox,
+    history_list: list[History],
+    rounds: int,
+    started: float,
+    limit: int,
+    failed: bool,
+    mode: str,
+) -> None:
+    """回合收尾：排空输出、结算情绪、记录埋点。
+
+    埋点放在最内层 ``finally``：``drain`` 卡住、被取消或情绪结算抛出
+    ``BaseException`` 时，``turn`` 仍然会落盘。之前 30 天没有一条 ``turn``，
+    就是因为收尾前任何一步异常都会跳过它。
+    """
+    drain_cancelled: asyncio.CancelledError | None = None
+    try:
+        try:
+            await outbox.drain(timeout=30.0)
+        except asyncio.CancelledError as exc:
+            drain_cancelled = exc
+        except Exception as exc:
+            log.warning(f"排空聊天队列失败:{str_traceback(exc)}")
+
+        try:
+            settled = settle_from_turn(
+                replied=bool(getattr(sender, "sent_count", 0)),
+                rounds=rounds,
+                user_was_master=(get_user_group(user_id) == "主人"),
+                burst=_burst_count(history_list, user_id),
+            )
+            telemetry.feel(
+                mood=settled.mood,
+                irritation=settled.irritation,
+                source="turn_settle",
+            )
+            if getattr(sender, "sent_count", 0):
+                bump_familiarity(user_id)
+        except Exception as exc:
+            log.debug(f"情绪结算失败：{exc}")
+    finally:
+        try:
+            from ATRI import trace as msg_trace
+
+            recorder = msg_trace.current()
+            if recorder is not None:
+                recorder.add_span(
+                    "thinking",
+                    (time.perf_counter() - started) * 1000,
+                    ok=not failed,
+                    detail=f"rounds={rounds}, mode={mode}",
+                )
+        except Exception:
+            pass
+        try:
+            telemetry.turn(
+                chat_id=chat_id,
+                rounds=rounds,
+                duration=time.perf_counter() - started,
+                # 最多 limit+1 轮：跑满宽限轮才算撞顶
+                hit_limit=rounds > limit,
+                failed=failed,
+                # 非 chat 的 trace 必须能和正常回复区分开。
+                proactive=mode != "chat",
+                mode=mode,
+            )
+        except Exception as exc:
+            log.debug(f"记录回合埋点失败：{exc}")
+
+    if drain_cancelled is not None:
+        raise drain_cancelled
+
+
 async def _prefetch_memory(chat_id: str, user_id: str, message: str) -> str:
     """按当前消息预取几条相关记忆，返回渲染后的段落。
 
@@ -484,6 +561,7 @@ class ThinkingModel:
             current_history,
             bot=args.bot,
             permission=permission,
+            reply_to_message_id=getattr(args, "reply_to_message_id", ""),
         )
         try:
             while thinking_times <= limit:
@@ -556,45 +634,18 @@ class ThinkingModel:
             failed = True
             raise
         finally:
-            drain_cancelled: asyncio.CancelledError | None = None
-            # 回合结束前排空队列：消息真的发出、sent_count 与历史落定。
-            try:
-                await outbox.drain(timeout=30.0)
-            except asyncio.CancelledError as exc:
-                drain_cancelled = exc
-            except Exception as exc:
-                log.warning(f"排空聊天队列失败:{str_traceback(exc)}")
-            try:
-                settled = settle_from_turn(
-                    replied=bool(getattr(sender, "sent_count", 0)),
-                    rounds=thinking_times,
-                    user_was_master=(get_user_group(args.user_id) == "主人"),
-                    burst=_burst_count(history_list, args.user_id),
-                )
-                telemetry.feel(
-                    mood=settled.mood,
-                    irritation=settled.irritation,
-                    source="turn_settle",
-                )
-                if getattr(sender, "sent_count", 0):
-                    bump_familiarity(args.user_id)
-            except Exception:
-                pass
-            telemetry.turn(
+            await _finish_turn(
                 chat_id=str(args.chat_id),
+                user_id=str(args.user_id),
+                sender=sender,
+                outbox=outbox,
+                history_list=history_list,
                 rounds=thinking_times,
-                duration=time.perf_counter() - started,
-                # 最多 limit+1 轮：跑满宽限轮才算撞顶
-                hit_limit=thinking_times > limit,
+                started=started,
+                limit=limit,
                 failed=failed,
-                # 非 chat 的 trace 必须能和正常回复区分开。
-                # 之前漏传这个字段，导致真实数据里 proactive 全是 0，
-                # 「主动开口花了多少轮/多久」根本查不出来。
-                proactive=mode != "chat",
                 mode=mode,
             )
-            if drain_cancelled is not None:
-                raise drain_cancelled
 
     @classmethod
     async def process_resp(cls, resp) -> tuple[str, list, list[str]]:
@@ -611,6 +662,7 @@ class ThinkingModel:
         issues: list[str] | None = None,
         bot=None,
         permission: PermissionContext | None = None,
+        reply_to_message_id: str = "",
     ) -> tuple[list[str], bool]:
         """执行本轮功能调用，返回（回填给模型的内容, 是否继续思考）。
 
@@ -627,6 +679,7 @@ class ThinkingModel:
             current_history,
             bot=bot,
             permission=permission,
+            reply_to_message_id=reply_to_message_id,
         )
         result = await ActionExecutor().run(functions_data, ctx, issues)
         return result.feedback, result.keep_thinking

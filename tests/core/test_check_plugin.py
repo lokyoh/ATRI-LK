@@ -73,14 +73,14 @@ def test_check_plugin_meta_rules(tmp_path):
     )
     assert "meta-missing" in _codes(cp.check_plugin(missing, check_conflicts=False))
 
-    bad_api = _make_plugin(
-        tmp_path / "badapi",
+    deprecated = _make_plugin(
+        tmp_path / "deprecated",
         "from ATRI.service import Service\nplugin = Service('Demo')\n",
         meta=("name: Demo\nversion: 1.0.0\nrequires: '0.25'\nrequires_lkapi: -1\n"),
     )
-    assert "meta-requires-lkapi" in _codes(
-        cp.check_plugin(bad_api, check_conflicts=False)
-    )
+    issues = cp.check_plugin(deprecated, check_conflicts=False)
+    assert _codes(issues).count("meta-lkapi-deprecated") == 1
+    assert all(not issue.is_error for issue in issues)
 
 
 def test_check_plugin_detects_command_duplicates_and_conflicts(tmp_path):

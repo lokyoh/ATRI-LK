@@ -8,17 +8,28 @@ from ATRI import load, service
 from ATRI.log import log
 from ATRI.utils.package_manager import PackageManager
 
-from . import entries, state
+from . import entries, paths, state
 
 
-def pip_install_args(req_path: Path) -> list[str]:
+def site_packages(plugin_path: str | Path) -> Path:
+    """插件私有依赖目录：``plugins/<name>/.site-packages``。"""
+    return load.plugin_site_packages(entries.to_plugin_path(plugin_path))
+
+
+def pip_install_args(req_path: Path, target: str | Path | None = None) -> list[str]:
     """依赖安装的命令行参数，固定装进当前解释器。
 
     直接调 PATH 上的 ``pip`` 可能落到另一个解释器（venv / poetry / Docker
     里 PATH 未必指向正在运行的这个），装完当前进程仍然 import 不到。
     返回参数列表而非拼接后的字符串：调用方用 exec 直传，不经 shell。
+
+    ``target`` 给出时加 ``--target``：包进插件私有目录，不覆盖主环境与
+    其他插件的同名包；``--upgrade`` 覆盖上一次装进去的版本。
     """
-    return [sys.executable, "-m", "pip", "install", "-r", str(req_path)]
+    args = [sys.executable, "-m", "pip", "install", "-r", str(req_path)]
+    if target is not None:
+        args.extend(["--target", str(target), "--upgrade", "--no-warn-script-location"])
+    return args
 
 
 async def run_command(
@@ -89,6 +100,15 @@ def register_requirements(path: str | Path):
 def uninstall_package(path: str | Path):
     path = entries.to_plugin_path(path)
     plugin_name = path.name
+    site = load.plugin_site_packages(path)
+    if site.is_dir():
+        # 私有目录只属于这个插件，随插件删掉即可，不碰主环境。
+        if paths.safe_rmtree(site):
+            log.debug(f"已删除插件 {plugin_name} 的私有依赖目录 {site}")
+        else:
+            log.warning(f"插件 {plugin_name} 的私有依赖目录未能删除：{site}")
+        return
+    # 迁移期：老插件的依赖装在主环境，仍按依赖账本卸载。
     requirements_file = path / "requirements.txt"
     if requirements_file.exists():
         try:

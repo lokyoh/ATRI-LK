@@ -90,12 +90,6 @@ def test_is_supported_uses_configured_range(framework, expected):
     assert _version().is_supported(framework) is expected
 
 
-def test_lkapi_version_reads_api_version():
-    from ATRI.system import lkapi
-
-    assert _version().lkapi_version() == lkapi.API_VERSION
-
-
 @pytest.mark.parametrize("member", ["SYSTEM", "ENTERTAINMENT", "GAME", "HIDDEN"])
 def test_normalize_type_accepts_enum_name_value_and_key(member):
     from ATRI.service import Service
@@ -126,15 +120,31 @@ def test_known_types_exclude_closed():
     assert Service.ServiceType.ENTERTAINMENT.value in types
 
 
-def test_requirement_from_mapping_reads_all_three_fields():
+def test_requirement_from_mapping_reads_declared_fields():
     requirement = _compat().PluginRequirement.from_mapping(
-        {"type": "entertainment", "framework": "0.24", "lkapi": "2"}
+        {"type": "entertainment", "framework": "0.24"}
     )
 
     assert requirement.type == "娱乐服务"
     assert requirement.framework == "0.24"
-    assert requirement.lkapi == 2
     assert requirement.declared is True
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        {"lkapi": 2},
+        {"lkapi": "2"},
+        {"requires_lkapi": 99},
+        {"requires_lkapi": "unexpected"},
+    ],
+)
+def test_requirement_ignores_deprecated_lkapi_fields(data):
+    requirement = _compat().PluginRequirement.from_mapping(data)
+
+    assert requirement.type == ""
+    assert requirement.framework == ""
+    assert requirement.declared is False
 
 
 def test_requirement_accepts_plugin_type_alias():
@@ -166,13 +176,6 @@ def test_requirement_framework_accepts_single_version_only(raw, expected):
     assert requirement.framework == expected
 
 
-@pytest.mark.parametrize("value", [None, "", "  ", True, False, "abc", 2.5])
-def test_requirement_lkapi_rejects_non_integer(value):
-    requirement = _compat().PluginRequirement.from_mapping({"lkapi": value})
-
-    assert requirement.lkapi is None
-
-
 def test_requirement_declared_is_false_for_empty_mapping():
     requirement = _compat().PluginRequirement.from_mapping({})
 
@@ -200,70 +203,17 @@ def test_check_flags_framework_outside_range():
     assert "0.24-0.25" in result.reason
 
 
-def test_check_flags_framework_and_lkapi_together():
+def test_check_ignores_deprecated_lkapi_fields():
     requirement = _compat().PluginRequirement.from_mapping(
-        {"framework": "0.30", "lkapi": 99}
+        {"framework": "0.30", "lkapi": 99, "requires_lkapi": 1}
     )
 
     result = _compat().check(requirement)
 
     assert result.ok is False
     assert "0.30" in result.reason
-    assert "lkapi 99" in result.reason
-
-
-def test_check_reports_none_lkapi_as_unknown(monkeypatch):
-    compat = _compat()
-    monkeypatch.setattr(compat, "lkapi_version", lambda: None)
-
-    result = compat.check(compat.PluginRequirement(lkapi=2))
-
-    assert result.ok is False
-    assert "无法确定 lkapi 版本" in result.reason
-
-
-@pytest.mark.parametrize(
-    ("lkapi", "expect_empty"),
-    [
-        (None, True),  # 没声明：没什么可说的
-        (1, False),  # 低于当前（2）：可能没跟上变动
-        (2, True),  # **与当前相同**：契约一致，不该提示
-        (3, False),  # 高于当前：需要更新的框架
-    ],
-)
-def test_lkapi_note_only_when_versions_differ(lkapi, expect_empty):
-    """版本相同时不给提示。
-
-    相等意味着插件正是按当前接口版本写的，没有任何需要人工确认的东西；
-    那种提示只会变成噪音，让用户以为每次安装都得核对一遍。
-    """
-    requirement = _compat().PluginRequirement.from_mapping({"lkapi": lkapi})
-
-    note = _compat().lkapi_note(requirement)
-
-    assert (note == "") is expect_empty
-    if note:
-        assert "lkapi" in note
-
-
-def test_lkapi_note_same_version_is_silent():
-    """把「同版本必须安静」单独钉一条，避免又被并进参数化里含糊过去。"""
-    compat = _compat()
-    requirement = compat.PluginRequirement.from_mapping({"lkapi": 2})
-
-    assert compat.lkapi_version() == 2, "前提：当前就是 lkapi 2"
-    assert compat.lkapi_note(requirement) == ""
-
-
-def test_lkapi_note_higher_requirement_mentions_newer_framework():
-    """插件要求比当前高时，措辞要指向「需要更新」，而不是「确认适配」。"""
-    compat = _compat()
-    requirement = compat.PluginRequirement.from_mapping({"lkapi": 99})
-
-    note = compat.lkapi_note(requirement)
-
-    assert "高于当前" in note
-    assert "确认已适配" not in note
+    assert "lkapi" not in result.reason
+    assert not hasattr(result, "lkapi")
 
 
 def test_normalize_entry_keeps_legacy_fields():
@@ -276,7 +226,19 @@ def test_normalize_entry_keeps_legacy_fields():
     assert entry["is_dir"] is True
     assert entry["type"] == ""
     assert entry["framework"] == ""
-    assert entry["lkapi"] is None
+    assert "lkapi" not in entry
+    assert "requires_lkapi" not in entry
+
+
+def test_normalize_entry_drops_deprecated_lkapi_fields():
+    entry = _entries().normalize_entry(
+        "老插件",
+        {"framework": "0.24", "lkapi": 2, "requires_lkapi": 2},
+    )
+
+    assert entry["framework"] == "0.24"
+    assert "lkapi" not in entry
+    assert "requires_lkapi" not in entry
 
 
 def test_normalize_entry_canonicalizes_framework():
@@ -399,7 +361,6 @@ def test_get_entry_merges_remote_meta(monkeypatch):
             "version": "1.0.0",
             "type": "娱乐服务",
             "framework": "0.25",
-            "lkapi": 2,
         }
 
     monkeypatch.setattr(
@@ -411,7 +372,6 @@ def test_get_entry_merges_remote_meta(monkeypatch):
     assert entry.version == "1.0.0"
     assert entry.requirement.type == "娱乐服务"
     assert entry.requirement.framework == "0.25"
-    assert entry.requirement.lkapi == 2
 
 
 def test_get_entry_falls_back_when_meta_unavailable(monkeypatch):
@@ -524,23 +484,22 @@ def test_store_api_exposes_requirement_fields(monkeypatch):
 
     assert data["framework_version"] == "0.25"
     assert data["supported_framework"] == "0.24-0.25"
-    assert data["lkapi_version"] == 2
+    assert "lkapi_version" not in data
 
     ok_item = by_name["棋类游戏"]
     assert ok_item["plugin_type"] == "游戏服务"
     assert ok_item["require_framework"] == "0.24"
-    assert ok_item["require_lkapi"] == 2
+    assert "require_lkapi" not in ok_item
+    assert "lkapi_note" not in ok_item
     assert ok_item["compatible"] is True
     assert ok_item["compat_status"] == "supported"
     assert ok_item["compat_label"] == "兼容"
     assert ok_item["compat_reason"] == ""
-    # 插件声明的 lkapi 与当前相同：不该出现任何提示
-    assert ok_item["lkapi_note"] == ""
 
     bad_item = by_name["未来的插件"]
     assert bad_item["compatible"] is False
     assert "0.30" in bad_item["compat_reason"]
-    assert "lkapi 99" in bad_item["compat_reason"]
+    assert "lkapi" not in bad_item["compat_reason"]
 
 
 def test_store_api_without_declarations_reports_unknown(monkeypatch):
@@ -563,11 +522,11 @@ def test_store_api_without_declarations_reports_unknown(monkeypatch):
 
     assert item["plugin_type"] == ""
     assert item["require_framework"] == ""
-    assert item["require_lkapi"] is None
+    assert "require_lkapi" not in item
+    assert "lkapi_note" not in item
     assert item["compatible"] is True
     assert item["compat_status"] == "unknown"
     assert item["compat_label"] == "未知兼容性"
-    assert item["lkapi_note"] == ""
 
 
 def test_store_api_marks_outdated_framework(monkeypatch):
@@ -656,7 +615,6 @@ def test_store_list_reads_remote_meta_for_git_plugins(monkeypatch):
     assert item["github_url"] == "https://github.com/x/y"
     # 适配版本来自远端，不是索引
     assert item["require_framework"] == "0.30"
-    assert item["require_lkapi"] == 9
     assert item["version"] == "2.0.0"
     assert item["compatible"] is False
     assert item["compat_status"] == "newer"
@@ -694,7 +652,6 @@ def test_get_entry_prefers_remote_version_over_index(monkeypatch):
     entry = asyncio.run(data_source.PluginManager.get_entry("仓库插件"))
 
     assert entry.requirement.framework == "0.25"
-    assert entry.requirement.lkapi == 2
     # 远端没写的字段仍沿用索引
     assert entry.requirement.type == "功能性服务"
 
@@ -723,7 +680,7 @@ def test_get_entry_falls_back_to_local_meta_when_remote_fails(monkeypatch, tmp_p
     entry = asyncio.run(data_source.PluginManager.get_entry("仓库插件"))
 
     assert entry.requirement.framework == "0.24"
-    assert entry.requirement.lkapi == 3
+    assert not hasattr(entry.requirement, "lkapi")
 
 
 def test_remote_meta_is_cached(monkeypatch):

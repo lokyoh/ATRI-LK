@@ -1,7 +1,7 @@
 """插件商店第 12/13 项的回归。
 
 12. 安装/更新/卸载的进度对外可见（阶段 + 耗时），供 WebUI 轮询
-13. 已装的仓库型插件要能读到本地 meta.yml，补上只在 meta.yml 里声明的 lkapi
+13. 已装的仓库型插件要能读到本地 meta.yml，补上只在 meta.yml 里声明的框架版本
 """
 
 import asyncio
@@ -206,7 +206,7 @@ def test_read_local_meta_returns_mapping(tmp_path, monkeypatch):
     plugin = tmp_path / "plugins" / "demo"
     plugin.mkdir(parents=True)
     (plugin / "meta.yml").write_text(
-        "name: demo\nlkapi: 2\nversion: 1.0.0\n", encoding="utf-8"
+        "name: demo\nframework: '0.24'\nversion: 1.0.0\n", encoding="utf-8"
     )
 
     # target_path 以 cwd 为基准，这里必须给绝对路径才指向 tmp_path
@@ -214,7 +214,7 @@ def test_read_local_meta_returns_mapping(tmp_path, monkeypatch):
         "演示", {"path": str(plugin), "is_dir": True}
     )
 
-    assert meta.get("lkapi") == 2
+    assert meta.get("framework") == "0.24"
 
 
 def test_read_local_meta_is_plain_staticmethod():
@@ -242,7 +242,7 @@ def test_read_local_meta_broken_yaml_returns_empty(tmp_path):
     ds = _data_source()
     plugin = tmp_path / "plugins" / "demo"
     plugin.mkdir(parents=True)
-    (plugin / "meta.yml").write_text("lkapi: [unclosed\n", encoding="utf-8")
+    (plugin / "meta.yml").write_text("framework: [unclosed\n", encoding="utf-8")
 
     meta = ds.PluginManager.read_local_meta(
         "演示", {"path": str(plugin), "is_dir": True}
@@ -251,15 +251,16 @@ def test_read_local_meta_broken_yaml_returns_empty(tmp_path):
     assert meta == {}
 
 
-def test_store_api_uses_local_meta_for_lkapi(tmp_path, monkeypatch):
-    """只在本地 meta.yml 声明 lkapi 的插件，列表也要有提示。"""
+def test_store_api_uses_local_meta_and_ignores_lkapi(tmp_path, monkeypatch):
+    """本地 meta.yml 补框架声明；已弃用的 lkapi 字段不进入响应。"""
     from ATRI.system.webapi.api.tabs.plugin_manage import store
 
     ds = _data_source()
     plugin = tmp_path / "plugins" / "demo"
     plugin.mkdir(parents=True)
     (plugin / "meta.yml").write_text(
-        "name: 演示\nversion: 1.0.0\nlkapi: 2\n", encoding="utf-8"
+        "name: 演示\nversion: 1.0.0\nframework: '0.24'\nlkapi: 2\n",
+        encoding="utf-8",
     )
 
     normalized = {
@@ -290,6 +291,6 @@ def test_store_api_uses_local_meta_for_lkapi(tmp_path, monkeypatch):
     data = asyncio.run(route.endpoint()).model_dump()["data"]
     item = data["plugin_list"][0]
 
-    assert item["require_lkapi"] == 2
-    # 与当前 lkapi 同版本：没有任何需要提示的变动
-    assert item["lkapi_note"] == ""
+    assert item["require_framework"] == "0.24"
+    assert "require_lkapi" not in item
+    assert "lkapi_note" not in item

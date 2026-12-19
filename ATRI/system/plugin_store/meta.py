@@ -36,9 +36,9 @@ async def fetch_remote_meta(repo: str) -> dict:
 def read_local_meta(plugin_name: str, raw: Mapping) -> dict:
     """读已装插件目录下的 ``meta.yml``，纯本地、不联网。
 
-    列表接口为了性能不拉远端 meta.yml，导致只在 meta.yml 里声明
-    ``lkapi`` 的仓库型插件在列表页看不到提示。已装的插件本地就有这份
-    文件，直接读即可；未装或读取失败时返回空字典。
+    列表接口为了性能不拉远端 meta.yml，导致只在 meta.yml 里声明的字段
+    在列表页看不到。已装的插件本地就有这份文件，直接读即可；未装或读取
+    失败时返回空字典。
     """
     try:
         entry = PluginEntry.from_mapping(plugin_name, raw)
@@ -56,10 +56,25 @@ def read_local_meta(plugin_name: str, raw: Mapping) -> dict:
     return meta if isinstance(meta, dict) else {}
 
 
+def _sync_requirement_aliases(meta: Mapping) -> dict:
+    """把 ``requires`` / ``framework`` 补齐成同一份值。
+
+    索引可能只写新名，远端 ``meta.yml`` 只写旧名。合并时若各留一份，声明较旧
+    的那份会按字段优先级盖掉较新的来源；这里先同步，再合并就不会丢更新。
+    旧 ``lkapi`` / ``requires_lkapi`` 字段已弃用，合并前后都忽略。
+    """
+    data = {key: value for key, value in meta.items() if value is not None}
+    if "requires" in data and "framework" not in data:
+        data["framework"] = data["requires"]
+    if "framework" in data and "requires" not in data:
+        data["requires"] = data["framework"]
+    return data
+
+
 async def resolve_entry(cls, plugin_name: str) -> PluginEntry:
     """取一条插件记录，仓库型插件以远端 ``meta.yml`` 为准。
 
-    适配版本（framework / lkapi）必须看仓库当前声明的：索引里的可能已经
+    适配版本（framework / requires）必须看仓库当前声明的：索引里的可能已经
     落后于仓库实际内容，按索引判兼容性，等于拿旧版本的要求去衡量新版本
     的代码。远端拿不到时退回本地 meta.yml，再不行才用索引。
     """
@@ -68,13 +83,13 @@ async def resolve_entry(cls, plugin_name: str) -> PluginEntry:
     raw = cls.plugin_list[plugin_name]
     entry = PluginEntry.from_mapping(plugin_name, raw)
     if not entry.repo:
-        # 非仓库型没有远端 meta；已装的本地那份同样能补 lkapi。
+        # 非仓库型没有远端 meta；已装的本地那份同样能补 framework。
         meta = cls.read_local_meta(plugin_name, raw)
         if not meta:
             return entry
         return PluginEntry.from_mapping(
             plugin_name,
-            {**raw, **{k: v for k, v in meta.items() if v is not None}},
+            {**raw, **_sync_requirement_aliases(meta)},
             fallback_author=entry.author,
         )
     meta = state.meta_cached(entry.repo)
@@ -91,7 +106,7 @@ async def resolve_entry(cls, plugin_name: str) -> PluginEntry:
         meta = cls.read_local_meta(plugin_name, raw)
     if not meta:
         return entry
-    merged = {**raw, **{k: v for k, v in meta.items() if v is not None}}
+    merged = {**raw, **_sync_requirement_aliases(meta)}
     merged["repo"] = entry.repo
     return PluginEntry.from_mapping(
         plugin_name,

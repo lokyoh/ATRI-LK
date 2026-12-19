@@ -46,14 +46,3 @@ def framework_status(framework: str) -> str:
 
 def compat_range() -> str:
     return f"{COMPAT_FRAMEWORK[0]}-{COMPAT_FRAMEWORK[1]}"
-
-
-def lkapi_version() -> int | None:
-    try:
-        from ATRI.system import lkapi
-    except Exception:
-        return None
-    value = getattr(lkapi, "API_VERSION", None)
-    if isinstance(value, int) and not isinstance(value, bool):
-        return value
-    return None

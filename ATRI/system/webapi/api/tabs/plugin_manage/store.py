@@ -1,16 +1,17 @@
 from fastapi import APIRouter
 from fastapi.responses import JSONResponse
 
+from ATRI import tasks as task_manager
 from ATRI.exceptions import str_traceback
 from ATRI.log import log
 from ATRI.service import ServiceTools
 from ATRI.system.plugin_store import progress
-from ATRI.system.plugin_store.compat import lkapi_note
 from ATRI.system.plugin_store.data_source import PluginManager
-from ATRI.version import compat_range, framework_version, lkapi_version
+from ATRI.version import compat_range, framework_version
 
 from ....base_model import Result
 from ....security import authentication
+from ...tasks import TaskSubmitted
 from .model import PluginRequest
 
 router = APIRouter(prefix="/store")
@@ -85,20 +86,21 @@ async def _() -> Result[dict]:
                     "version": p_version,
                     "plugin_type": requirement.type,
                     "description": entry.docs,
+                    "short_desc": entry.short_desc,
+                    "icon": entry.icon,
+                    "links": entry.links,
+                    "platforms": entry.platforms,
                     "github_url": entry.repo,
                     "need_update": update_versions is not None,
                     "local_version": local_version,
                     "remote_version": remote_version,
                     "require_framework": requirement.framework,
-                    "require_lkapi": requirement.lkapi,
                     "framework_version": compat.framework,
-                    "lkapi_version": compat.lkapi,
                     "supported_framework": compat.supported,
                     "compatible": compat.ok,
                     "compat_status": compat.status,
                     "compat_label": compat.label,
                     "compat_reason": compat.reason,
-                    "lkapi_note": lkapi_note(requirement),
                 }
             )
         return Result.ok(
@@ -107,7 +109,6 @@ async def _() -> Result[dict]:
                 "plugin_list": plugin_list,
                 "framework_version": framework_version(),
                 "supported_framework": compat_range(),
-                "lkapi_version": lkapi_version(),
             }
         )
     except Exception as e:
@@ -135,42 +136,77 @@ async def _() -> Result[dict]:
 @router.post(
     "/install_plugin",
     dependencies=[authentication()],
-    response_model=Result,
+    response_model=Result[TaskSubmitted],
     response_class=JSONResponse,
-    description="安装插件",
+    description="提交安装插件任务（202 + 任务号，进度查 /tasks/{id}）",
+    status_code=202,
 )
-async def _(request: PluginRequest) -> Result:
+async def _(request: PluginRequest) -> Result[TaskSubmitted]:
     try:
-        # 安装插件
-        await PluginManager.install_plugin(request.service, load=True)
-        return Result.ok(info=f"插件 {request.service} 安装成功")
+        plugin_name = request.service
+        force = bool(request.force)
+
+        async def factory(task_id: str) -> dict:
+            await PluginManager.install_plugin(
+                plugin_name, load=True, force=force, task_id=task_id
+            )
+            return {"service": plugin_name, "message": f"插件 {plugin_name} 安装成功"}
+
+        record = task_manager.submit(
+            "store.install", f"安装插件 {plugin_name}", factory
+        )
+        return Result.ok(
+            TaskSubmitted(
+                task_id=record.id,
+                kind=record.kind,
+                title=record.title,
+                status=record.status,
+            ),
+            f"插件 {plugin_name} 安装任务已提交",
+            202,
+        )
     except Exception as e:
         str_tb = str_traceback(e)
         log.error(f"安装插件失败:{str_tb}")
-        return Result.fail(f"安装插件失败：{type(e).__name__}: {e}")
+        return Result.fail(f"安装插件任务提交失败：{type(e).__name__}: {e}")
 
 
 @router.post(
     "/update_plugin",
     dependencies=[authentication()],
-    response_model=Result,
+    response_model=Result[TaskSubmitted],
     response_class=JSONResponse,
-    description="更新插件",
+    description="提交更新插件任务（202 + 任务号，进度查 /tasks/{id}）",
+    status_code=202,
 )
-async def _(request: PluginRequest) -> Result:
+async def _(request: PluginRequest) -> Result[TaskSubmitted]:
     try:
         plugin_name = request.service
-        ok, msg = await PluginManager.update_plugin(
-            plugin_name, force=bool(request.force)
+        force = bool(request.force)
+
+        async def factory(task_id: str) -> dict:
+            ok, msg = await PluginManager.update_plugin(
+                plugin_name, force=force, task_id=task_id
+            )
+            if not ok:
+                raise RuntimeError(msg)
+            return {"service": plugin_name, "message": msg}
+
+        record = task_manager.submit("store.update", f"更新插件 {plugin_name}", factory)
+        return Result.ok(
+            TaskSubmitted(
+                task_id=record.id,
+                kind=record.kind,
+                title=record.title,
+                status=record.status,
+            ),
+            f"插件 {plugin_name} 更新任务已提交",
+            202,
         )
-        if ok:
-            return Result.ok(info=msg)
-        else:
-            return Result.fail(info=msg)
     except Exception as e:
         str_tb = str_traceback(e)
         log.error(f"更新插件失败:{str_tb}")
-        return Result.fail(f"更新插件失败：{type(e).__name__}: {e}")
+        return Result.fail(f"更新插件任务提交失败：{type(e).__name__}: {e}")
 
 
 @router.post(

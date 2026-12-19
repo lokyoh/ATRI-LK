@@ -3,12 +3,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 from ATRI.service import Service
-from ATRI.version import (
-    compat_range,
-    framework_status,
-    framework_version,
-    lkapi_version,
-)
+from ATRI.version import compat_range, framework_status, framework_version
 
 _SINGLE_VERSION_RE = re.compile(r"^[vV]?(\d+(?:\.\d+)*)$")
 
@@ -46,41 +41,28 @@ def _coerce_version(value) -> str:
     return ".".join(str(part) for part in parts)
 
 
-def _coerce_int(value) -> int | None:
-    if value is None or isinstance(value, bool):
-        return None
-    if isinstance(value, int):
-        return value
-    try:
-        number = float(str(value).strip())
-    except (TypeError, ValueError):
-        return None
-    if number != int(number):
-        return None
-    return int(number)
-
-
 @dataclass(frozen=True)
 class PluginRequirement:
     type: str = ""
     """插件种类，ServiceType.value；空串表示未声明"""
     framework: str = ""
     """插件开发所依据的框架版本，单一版本号；空串表示未声明"""
-    lkapi: int | None = None
-    """插件所依赖的 lkapi 接口版本；None 表示未声明"""
 
     @classmethod
     def from_mapping(cls, data: Mapping | None) -> "PluginRequirement":
         data = data or {}
         return cls(
             type=normalize_type(data.get("type") or data.get("plugin_type")),
-            framework=_coerce_version(data.get("framework")),
-            lkapi=_coerce_int(data.get("lkapi")),
+            framework=_coerce_version(
+                data.get("requires")
+                if data.get("requires") is not None
+                else data.get("framework")
+            ),
         )
 
     @property
     def declared(self) -> bool:
-        return bool(self.type or self.framework or self.lkapi is not None)
+        return bool(self.type or self.framework)
 
 
 @dataclass(frozen=True)
@@ -91,8 +73,6 @@ class CompatResult:
     """不兼容原因；兼容时为空串"""
     framework: str
     """当前框架版本"""
-    lkapi: int | None
-    """当前 lkapi 版本"""
     supported: str
     """当前框架的兼容区间"""
     status: str = "unknown"
@@ -114,7 +94,6 @@ STATUS_LABELS = {
 def check(requirement: PluginRequirement) -> CompatResult:
     problems: list[str] = []
     current_framework = framework_version()
-    current_lkapi = lkapi_version()
     supported = compat_range()
     status = "supported"
 
@@ -135,34 +114,10 @@ def check(requirement: PluginRequirement) -> CompatResult:
                 f"高于兼容范围 {supported}（当前 {current_framework}）"
             )
 
-    if requirement.lkapi is not None:
-        if current_lkapi is None:
-            problems.append(f"无法确定 lkapi 版本（需 {requirement.lkapi}）")
-        elif current_lkapi < requirement.lkapi:
-            problems.append(f"需 lkapi {requirement.lkapi}（当前 {current_lkapi}）")
-
     return CompatResult(
         ok=not problems,
         reason="；".join(problems),
         framework=current_framework,
-        lkapi=current_lkapi,
         supported=supported,
         status=status,
-    )
-
-
-def lkapi_note(requirement: PluginRequirement) -> str:
-    current_lkapi = lkapi_version()
-    if requirement.lkapi is None or current_lkapi is None:
-        return ""
-    if current_lkapi == requirement.lkapi:
-        return ""
-    if current_lkapi > requirement.lkapi:
-        return (
-            f"插件基于 lkapi {requirement.lkapi}，当前 lkapi {current_lkapi} "
-            "存在变动说明，使用前请确认已适配"
-        )
-    return (
-        f"插件基于 lkapi {requirement.lkapi}，高于当前 lkapi {current_lkapi}，"
-        "可能需要更新的框架"
     )

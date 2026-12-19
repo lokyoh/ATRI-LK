@@ -1,10 +1,11 @@
 import contextlib
 import importlib
 import sys
+from pathlib import Path
 
 import nonebot
 
-from ATRI import service
+from ATRI import load, service
 from ATRI.exceptions import PluginError
 from ATRI.log import log
 
@@ -68,6 +69,7 @@ class PluginRuntimeManager:
         for key in list(sys.modules):
             if key == module_name or key.startswith(f"{module_name}."):
                 del sys.modules[key]
+        load.deactivate_plugin_site_packages(Path(*module_name.split(".")))
         service.ServiceTools.service_list.pop(plugin_name, None)
         log.info(f"已卸载插件模块：{module_name}")
 
@@ -75,6 +77,9 @@ class PluginRuntimeManager:
     async def reload_plugin(plugin_name: str):
         module_name = PluginRuntimeManager.resolve_plugin_name(plugin_name)
         await PluginRuntimeManager.unload_plugin(plugin_name)
+        # 重新导入前把私有依赖目录放回最前：热重载走的是全新 import，
+        # 依赖版本要和初次加载时一致，不能落到别的插件留下的版本上。
+        load.activate_plugin_site_packages(Path(*module_name.split(".")))
         nonebot.load_plugin(module_name)
         module = importlib.import_module(module_name)
         log.success(f"已热重载插件：{module_name}")

@@ -1,6 +1,8 @@
 import time
 from dataclasses import asdict, dataclass, field
 
+from ATRI import tasks as task_manager
+
 
 @dataclass
 class TaskProgress:
@@ -12,6 +14,8 @@ class TaskProgress:
     """当前阶段，见 STAGE_LABELS"""
     detail: str = ""
     """补充说明，如依赖数量、校验问题"""
+    task_id: str = ""
+    """关联的 T2 长任务号（由 WebAPI 提交时传入）"""
     started_at: float = field(default_factory=time.time)
     updated_at: float = field(default_factory=time.time)
     done: bool = False
@@ -45,11 +49,34 @@ _FINISHED_KEEP = 20
 """已完成任务保留条数，避免无限增长。"""
 
 
+def _sync_task(progress: TaskProgress) -> None:
+    """把插件进度镜像到 T2 长任务，WebUI 只轮询任务号也能看到阶段。"""
+    if not progress.task_id:
+        return
+    task_manager.update(
+        progress.task_id,
+        stage=STAGE_LABELS.get(progress.stage, progress.stage),
+        detail=progress.detail or progress.message,
+    )
+
+
 def start(
-    plugin_name: str, action: str, stage: str = "queued", detail: str = ""
+    plugin_name: str,
+    action: str,
+    stage: str = "queued",
+    detail: str = "",
+    *,
+    task_id: str = "",
 ) -> TaskProgress:
-    progress = TaskProgress(name=plugin_name, action=action, stage=stage, detail=detail)
+    progress = TaskProgress(
+        name=plugin_name,
+        action=action,
+        stage=stage,
+        detail=detail,
+        task_id=task_id,
+    )
     _ACTIVE[plugin_name] = progress
+    _sync_task(progress)
     return progress
 
 
@@ -64,6 +91,7 @@ def update(
     if detail is not None:
         progress.detail = detail
     progress.updated_at = time.time()
+    _sync_task(progress)
 
 
 def finish(plugin_name: str, ok: bool = True, message: str = "") -> None:
@@ -75,6 +103,7 @@ def finish(plugin_name: str, ok: bool = True, message: str = "") -> None:
     progress.ok = ok
     progress.message = message
     progress.updated_at = time.time()
+    _sync_task(progress)
     _trim()
 
 

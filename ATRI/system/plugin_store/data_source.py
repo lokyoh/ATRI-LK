@@ -78,8 +78,16 @@ class PluginManager:
         return check_compat(entry.requirement)
 
     @classmethod
-    async def install_plugin(cls, plugin_name: str, load: bool = False):
-        return await installer.install_plugin(cls, plugin_name, load)
+    async def install_plugin(
+        cls,
+        plugin_name: str,
+        load: bool = False,
+        force: bool = False,
+        task_id: str = "",
+    ):
+        return await installer.install_plugin(
+            cls, plugin_name, load, force, task_id=task_id
+        )
 
     @classmethod
     async def _install_plugin(cls, plugin_name: str, entry: PluginEntry, load: bool):
@@ -90,8 +98,10 @@ class PluginManager:
         return await installer.remove_plugin(cls, plugin_name)
 
     @classmethod
-    async def update_plugin(cls, plugin_name: str, force: bool = False):
-        return await installer.update_plugin(cls, plugin_name, force)
+    async def update_plugin(
+        cls, plugin_name: str, force: bool = False, task_id: str = ""
+    ):
+        return await installer.update_plugin(cls, plugin_name, force, task_id=task_id)
 
     @classmethod
     async def install_github_plugin(cls, repo: str) -> str:

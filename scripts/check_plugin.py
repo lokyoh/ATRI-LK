@@ -137,17 +137,17 @@ def check_meta(root: Path) -> list[Issue]:
                 meta_path,
             )
         )
-    if "requires_lkapi" in meta and meta.get("requires_lkapi") is not None:
-        value = meta.get("requires_lkapi")
-        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+    for deprecated in ("requires_lkapi", "lkapi"):
+        if meta.get(deprecated) is not None:
             issues.append(
                 Issue(
-                    "error",
-                    "meta-requires-lkapi",
-                    f"requires_lkapi 必须是非负整数：{value!r}",
+                    "warning",
+                    "meta-lkapi-deprecated",
+                    f"{deprecated} 已弃用，插件不再校验 lkapi 版本，该字段会被忽略",
                     meta_path,
                 )
             )
+            break
     return issues
 
 

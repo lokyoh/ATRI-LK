@@ -264,7 +264,7 @@ def test_webapi_passes_force(monkeypatch):
     monkeypatch.setattr(
         ds.PluginManager,
         "update_plugin",
-        classmethod(lambda cls, n, force=False: fake_update(n, force)),
+        classmethod(lambda cls, n, force=False, task_id="": fake_update(n, force)),
     )
 
     route = next(

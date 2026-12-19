@@ -3,6 +3,7 @@ from pathlib import Path
 import nonebot
 from nonebot.plugin.load import path_to_module_name
 
+from ATRI import load as atri_load
 from ATRI import service
 from ATRI.exceptions import PluginError
 from ATRI.log import log
@@ -32,7 +33,9 @@ async def install_github_plugin(cls, repo: str) -> str:
         req_path = target_path / "requirements.txt"
         if req_path.exists():
             log.info(f"开始为 `{name}` 安装依赖")
-            stdout, _ = await deps.run_command(deps.pip_install_args(req_path))
+            stdout, _ = await deps.run_command(
+                deps.pip_install_args(req_path, deps.site_packages(target_path))
+            )
             log.debug(f"`{name}` 依赖安装信息：{stdout}")
             deps.register_requirements(target_path)
             log.info("依赖安装完成")
@@ -95,7 +98,9 @@ async def update_github_plugin(cls, repo: str):
             req_path = target_path / "requirements.txt"
             if req_path.exists():
                 log.info(f"开始为 `{name}` 安装依赖")
-                stdout, _ = await deps.run_command(deps.pip_install_args(req_path))
+                stdout, _ = await deps.run_command(
+                    deps.pip_install_args(req_path, deps.site_packages(target_path))
+                )
                 log.debug(f"`{name}` 依赖安装信息：{stdout}")
                 deps.register_requirements(target_path)
                 log.info("依赖安装完成")
@@ -127,6 +132,7 @@ async def install_entry(cls, plugin_name: str, entry: PluginEntry, load: bool):
                 )
             # 两种分隔符都吃：反斜杠在 Linux 上不是路径分隔符，先归一
             module = path_to_module_name(Path(str(path).replace("\\", "/")))
+            atri_load.activate_plugin_site_packages(deps.site_packages(path))
             nonebot.load_plugin(module)
         return
     res_list = entry.res
@@ -160,11 +166,14 @@ async def install_entry(cls, plugin_name: str, entry: PluginEntry, load: bool):
         if entry.is_dir and req_path.exists():
             log.info(f"开始为`{plugin_name}`安装依赖")
             progress.update(plugin_name, "deps")
-            stdout, _ = await deps.run_command(deps.pip_install_args(req_path))
+            stdout, _ = await deps.run_command(
+                deps.pip_install_args(req_path, deps.site_packages(target))
+            )
             log.debug(f"`{plugin_name}`依赖安装信息: stdout={stdout}")
             deps.register_requirements(target)
         if load:
             progress.update(plugin_name, "load")
+            atri_load.activate_plugin_site_packages(deps.site_packages(target))
             nonebot.load_plugin(path)
         log.info(f"插件`{plugin_name}`安装结束")
     except Exception as e:
@@ -172,15 +181,28 @@ async def install_entry(cls, plugin_name: str, entry: PluginEntry, load: bool):
         raise PluginError(f"插件安装失败:{e}")
 
 
-async def install_plugin(cls, plugin_name: str, load: bool = False):
+async def install_plugin(
+    cls,
+    plugin_name: str,
+    load: bool = False,
+    force: bool = False,
+    *,
+    task_id: str = "",
+):
     if plugin_name not in cls.plugin_list:
         log.info(f"安装未知插件`{plugin_name}`")
         raise PluginError(f"找不到插件 {plugin_name}")
     entry = await cls.get_entry(plugin_name)
     compat = cls.compat(entry)
     if not compat.ok:
-        log.warning(f"插件`{plugin_name}`与当前环境不匹配：{compat.reason}")
-    progress.start(plugin_name, "install")
+        reason = compat.reason or compat.label
+        if not force:
+            raise PluginError(
+                f"插件`{plugin_name}`与当前环境不兼容：{reason}。"
+                "如确认可用，可加 `-f` 或使用「强制安装」绕过"
+            )
+        log.warning(f"插件`{plugin_name}`与当前环境不匹配，已强制安装：{reason}")
+    progress.start(plugin_name, "install", task_id=task_id)
     target: Path | None = None
     backup: Path | None = None
     existed = False
@@ -262,11 +284,14 @@ async def remove_plugin(cls, plugin_name: str):
     log.info(f"插件`{plugin_name}`移除成功")
 
 
-async def update_plugin(cls, plugin_name: str, force: bool = False):
+async def update_plugin(
+    cls, plugin_name: str, force: bool = False, *, task_id: str = ""
+):
     """更新一个插件。
 
-    ``force=True`` 时跳过「是否已有新版」的判断直接重装：用于版本号没变
-    但内容需要修复、或上次更新不完整的情况。WebUI 的「强制更新」走这里。
+    ``force=True`` 时跳过兼容性检查与「是否已有新版」的判断直接重装：用于
+    插件声明不兼容但用户确认可用、版本号没变但内容需要修复、或上次更新
+    不完整的情况。WebUI 的「强制更新」与聊天命令的 ``-f`` 都走这里。
     """
     if plugin_name not in cls.plugin_list:
         return False, f"找不到插件 {plugin_name}"
@@ -274,7 +299,14 @@ async def update_plugin(cls, plugin_name: str, force: bool = False):
     version = entry.version
     compat = cls.compat(entry)
     if not compat.ok:
-        log.warning(f"插件`{plugin_name}`与当前环境不匹配：{compat.reason}")
+        reason = compat.reason or compat.label
+        if not force:
+            return (
+                False,
+                f"{plugin_name} 与当前环境不兼容：{reason}。"
+                "如确认可用，可加 `-f` 或使用「强制更新」绕过",
+            )
+        log.warning(f"插件`{plugin_name}`与当前环境不匹配，已强制更新：{reason}")
 
     if (
         not force
@@ -282,7 +314,7 @@ async def update_plugin(cls, plugin_name: str, force: bool = False):
         and await cls.check_update(plugin_name) is None
     ):
         return False, f"{plugin_name} 已是最新版本，无需更新（可用强制更新重装）"
-    progress.start(plugin_name, "update")
+    progress.start(plugin_name, "update", task_id=task_id)
     backup: Path | None = None
     target: Path | None = None
     try:

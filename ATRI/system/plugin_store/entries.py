@@ -87,6 +87,14 @@ class PluginEntry:
     is_dir: bool = True
     res: list = field(default_factory=list)
     requirement: PluginRequirement = field(default_factory=PluginRequirement)
+    short_desc: str = ""
+    """一句话简介，列表页优先展示"""
+    icon: str = ""
+    """图标地址；空串表示未声明"""
+    links: dict[str, str] = field(default_factory=dict)
+    """相关链接，如 ``{"homepage": "...", "issues": "..."}``"""
+    platforms: list[str] = field(default_factory=list)
+    """支持的平台 / 适配器，如 ``["qq", "onebot"]``；空表示未声明"""
 
     @property
     def target_path(self) -> Path:
@@ -118,7 +126,6 @@ class PluginEntry:
             requirement = PluginRequirement(
                 type=fallback_type,
                 framework=requirement.framework,
-                lkapi=requirement.lkapi,
             )
         res = data.get("res") or []
         # 索引里把 res 写成字符串时，list() 会拆成单个字符
@@ -134,7 +141,27 @@ class PluginEntry:
             is_dir=bool(data.get("is_dir", True)),
             res=res_list,
             requirement=requirement,
+            short_desc=str(data.get("short_desc") or ""),
+            icon=str(data.get("icon") or ""),
+            links=_string_map(data.get("links")),
+            platforms=_string_list(data.get("platforms")),
         )
+
+
+def _string_map(value) -> dict[str, str]:
+    if not isinstance(value, Mapping):
+        return {}
+    return {
+        str(key).strip(): str(item).strip()
+        for key, item in value.items()
+        if str(key).strip() and str(item).strip()
+    }
+
+
+def _string_list(value) -> list[str]:
+    if not isinstance(value, list | tuple):
+        return []
+    return [str(item).strip() for item in value if str(item).strip()]
 
 
 def normalize_entry(name: str, data: Mapping) -> dict:
@@ -147,5 +174,14 @@ def normalize_entry(name: str, data: Mapping) -> dict:
     entry["type"] = normalize_type(entry.get("type") or entry.get("plugin_type"))
     requirement = PluginRequirement.from_mapping(entry)
     entry["framework"] = requirement.framework
-    entry["lkapi"] = requirement.lkapi
+    # 新字段名与旧字段名同时给出：新索引可以只写 requires，
+    # 下游仍按 framework 读，不用一次改完。
+    entry["requires"] = requirement.framework
+    # lkapi 版本约束已弃用：旧字段读取时忽略，也不再向下游输出。
+    entry.pop("lkapi", None)
+    entry.pop("requires_lkapi", None)
+    entry["short_desc"] = str(entry.get("short_desc") or "")
+    entry["icon"] = str(entry.get("icon") or "")
+    entry["links"] = _string_map(entry.get("links"))
+    entry["platforms"] = _string_list(entry.get("platforms"))
     return entry

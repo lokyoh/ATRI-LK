@@ -8,8 +8,10 @@ from nonebot.adapters.qq import Bot as QQBot
 from nonebot.adapters.qq import GroupMessageCreateEvent
 from nonebot.exception import FinishedException
 from nonebot.matcher import Matcher
+from nonebot.typing import T_State
 
 from ATRI import IMG_DIR, RECORD_DIR
+from ATRI import trace as msg_trace
 from ATRI.bot import BotUtils
 from ATRI.exceptions import str_traceback
 from ATRI.log import log
@@ -190,7 +192,9 @@ def _mentions_bot_name(text: str) -> bool:
     return any(name.lower() in lowered for name in names)
 
 
-async def call_agent(event: GroupMessageEvent, matcher: Matcher, bot: Bot):
+async def call_agent(
+    event: GroupMessageEvent, matcher: Matcher, bot: Bot, state: T_State
+):
     group_id = str(event.group_id)
     sender_id = event.get_user_id()
     message = event.original_message
@@ -216,6 +220,8 @@ async def call_agent(event: GroupMessageEvent, matcher: Matcher, bot: Bot):
             skip_judgment,
             group_id=group_id,
             role=role,
+            trace_recorder=msg_trace.from_state(state, service="lkchat"),
+            reply_to_message_id=str(getattr(event, "message_id", "") or ""),
         )
         await ATRIAgent.chat(sender, message, args)
     except FinishedException:
@@ -226,7 +232,9 @@ async def call_agent(event: GroupMessageEvent, matcher: Matcher, bot: Bot):
             await matcher.finish(f"真是的，{lk_util.bot_name}被玩坏了，呜呜呜...")
 
 
-async def qq_call_agent(event: GroupMessageCreateEvent, matcher: Matcher, bot: QQBot):
+async def qq_call_agent(
+    event: GroupMessageCreateEvent, matcher: Matcher, bot: QQBot, state: T_State
+):
     group_id = str(event.group_id)
     sender_id = event.get_user_id()
     message = event.original_message.extract_plain_text()
@@ -252,6 +260,7 @@ async def qq_call_agent(event: GroupMessageCreateEvent, matcher: Matcher, bot: Q
             skip_judgment,
             group_id=group_id,
             role=role,
+            trace_recorder=msg_trace.from_state(state, service="lkchat"),
         )
         await ATRIAgent.chat(sender, message, args)
     except FinishedException:

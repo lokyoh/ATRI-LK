@@ -2,12 +2,15 @@ from __future__ import annotations
 
 import time
 
-from ATRI.message import QQMessage, img_msg
-from ATRI.system.htmlrender import md_to_pic
+from ATRI.adapter.channel import SendResult, not_sent
 
 
-async def send_markdown_document(data, payload: dict) -> str:
-    """把 ``{title, body}`` 渲染成卡片并发出去，返回 md 文件名。"""
+async def send_markdown_document(data, payload: dict) -> tuple[str, SendResult]:
+    """把 ``{title, body}`` 渲染成卡片并发出去，返回 ``(md 文件名, 发送结果)``。
+
+    真正的协议选择与失败回落交给 ``sender.send_markdown``（S3 的通道契约）：
+    QQ 官方发卡片、OneBot 渲染成图片，卡片失败自动回落纯文本。
+    """
     from ..service import plugin
 
     body = str(payload.get("body") or "").strip()
@@ -19,12 +22,13 @@ async def send_markdown_document(data, payload: dict) -> str:
     md_path.parent.mkdir(parents=True, exist_ok=True)
     md_path.write_text(document, encoding="utf-8")
 
-    if getattr(data.sender, "mtype", 0) == 1:
-        await data.sender.send(QQMessage.md_msg(document))
+    send_markdown = getattr(data.sender, "send_markdown", None)
+    if send_markdown is None:
+        result = not_sent("发送通道不支持 Markdown")
     else:
-        await data.sender.send(img_msg(await md_to_pic(document)))
-
-    md_ref = getattr(data.sender, "md_refs", None)
-    if isinstance(md_ref, list):
-        md_ref.append((md_file, document))
-    return md_file
+        result = await send_markdown(document)
+    if result.sent:
+        md_ref = getattr(data.sender, "md_refs", None)
+        if isinstance(md_ref, list):
+            md_ref.append((md_file, document))
+    return md_file, result

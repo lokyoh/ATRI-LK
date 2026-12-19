@@ -12,6 +12,7 @@ from nonebot.adapters.qq import Bot as QQBot
 from nonebot.adapters.qq import GroupMessageCreateEvent
 from nonebot.adapters.qq import MessageEvent as QQMessageEvent
 from nonebot.matcher import Matcher
+from nonebot.typing import T_State
 
 from ATRI import IMG_DIR
 from ATRI.adapter import view
@@ -52,10 +53,10 @@ on_talk = plugin.on_message(
 
 
 @on_talk.handle()
-async def _(event: GroupMessageEvent, matcher: Matcher, bot: Bot):
+async def _(event: GroupMessageEvent, matcher: Matcher, bot: Bot, state: T_State):
     group_id = str(event.group_id)
     if config.get("chat_switch") and group_id in config.get("whit_list", []):
-        await call_agent(event, matcher, bot)
+        await call_agent(event, matcher, bot, state)
         return
     await pre_chat_event.notify(PreChatEvent(matcher, event))
     text = event.original_message.extract_plain_text()
@@ -71,10 +72,12 @@ async def _(event: GroupMessageEvent, matcher: Matcher, bot: Bot):
 
 
 @on_talk.handle()
-async def _(event: GroupMessageCreateEvent, matcher: Matcher, bot: QQBot):
+async def _(
+    event: GroupMessageCreateEvent, matcher: Matcher, bot: QQBot, state: T_State
+):
     group_id = str(event.group_id)
     if config.get("chat_switch") and group_id in config.get("whit_list", []):
-        await qq_call_agent(event, matcher, bot)
+        await qq_call_agent(event, matcher, bot, state)
 
 
 word_add = plugin.cmd_as_group(

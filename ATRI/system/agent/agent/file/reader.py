@@ -41,6 +41,10 @@ BLACKLIST_FILES = {
     "config_backup.yml",
 }
 
+# 2.1 敏感文件名前缀：命中即拒绝
+#      `.env` 家族后缀随意（.prod / .staging / .bak ...），只靠精确名单永远漏
+BLACKLIST_FILE_PREFIXES = (".env",)
+
 # 3. 敏感扩展名（后缀匹配）
 BLACKLIST_EXTS = {
     ".pem",
@@ -48,10 +52,18 @@ BLACKLIST_EXTS = {
     ".crt",
     ".pfx",
     ".p12",  # 证书/私钥
+    ".p8",
+    ".p7b",
+    ".der",
+    ".ovpn",  # 其他证书 / VPN 配置
     ".keystore",
     ".jks",
+    ".kdbx",  # 密钥库
     ".sqlite",
-    ".db",  # 数据库
+    ".sqlite3",
+    ".db",
+    ".db-wal",
+    ".db-shm",  # 数据库及其 WAL 文件
 }
 
 # 4. 敏感路径正则（更灵活，匹配完整路径）
@@ -93,6 +105,10 @@ def is_path_safe(file_path: Path) -> tuple[bool, str]:
     name = resolved.name
     if name in BLACKLIST_FILES:
         return False, f"命中敏感文件：{name}"
+    lowered = name.lower()
+    for prefix in BLACKLIST_FILE_PREFIXES:
+        if lowered.startswith(prefix):
+            return False, f"命中敏感文件前缀：{name}"
 
     # ---------- 4. 扩展名黑名单 ----------
     if resolved.suffix.lower() in BLACKLIST_EXTS:

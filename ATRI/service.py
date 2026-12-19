@@ -17,7 +17,6 @@ from nonebot.rule import (
     CommandRule,
     Rule,
     TrieRule,
-    command,
     keyword,
     regex,
 )
@@ -32,6 +31,7 @@ from pydantic import Field
 from ATRI import driver
 from ATRI.auth import ban as auth_ban
 from ATRI.auth.reason import BlockReason
+from ATRI.command_manager import command_registry
 from ATRI.configs import PluginConfig
 from ATRI.dir import CONFIG_DIR, PLUGIN_DATA_DIR
 from ATRI.exceptions import (
@@ -40,7 +40,7 @@ from ATRI.exceptions import (
     ServiceRegisterError,
     WriteFileError,
 )
-from ATRI.log import log
+from ATRI.log import get_plugin_logger, log
 from ATRI.permission import Permission, get_master_ids, is_master_user
 from ATRI.scheduler import SchedulerController
 from ATRI.utils.model import BaseModel
@@ -102,6 +102,7 @@ class CommandInfo(BaseModel):
     type: str
     docs: str
     aliases: list
+    enabled: bool = True
 
 
 class Service:
@@ -199,6 +200,8 @@ class Service:
         if type_ is self.ServiceType.CLOSED:
             raise ServiceRegisterError("无法注册`CLOSED`服务类型")
         self.service = service
+        #: 绑定到本服务的 logger：日志行带 ``plugin=<service>``，WebUI 可按插件过滤。
+        self.log = get_plugin_logger(service)
         frame = inspect.currentframe()
         try:
             caller = frame.f_back if frame else None
@@ -550,14 +553,28 @@ class Service:
         if not aliases:
             aliases = set()
 
-        if isinstance(cmd, tuple):
-            cmd = ".".join(map(str, cmd))
-
-        self._cmd_list[cmd] = CommandInfo(
-            type="command", docs=docs, aliases=list(aliases)
+        cmd_tuple = cmd if isinstance(cmd, tuple) else (str(cmd),)
+        command_key = ".".join(map(str, cmd_tuple))
+        default_aliases = sorted(
+            (
+                ".".join(map(str, alias)) if isinstance(alias, tuple) else str(alias)
+                for alias in aliases
+            ),
+        )
+        entry = command_registry.register(
+            self.service, cmd_tuple, docs, default_aliases
+        )
+        self._cmd_list[command_key] = CommandInfo(
+            type="command",
+            docs=docs,
+            aliases=list(entry.aliases),
+            enabled=entry.enabled,
         ).model_dump()
-        commands = {cmd} | (aliases or set())
-        return self.on_message(rule=command(*commands) & rule, block=block, **kwargs)
+        matcher = self.on_message(
+            rule=command_registry.build_rule(entry, rule), block=block, **kwargs
+        )
+        command_registry.bind(self.service, command_key, matcher, rule)
+        return matcher
 
     def on_keyword(
         self,
@@ -708,6 +725,7 @@ class Service:
             if not matcher_group:
                 del matchers[priority]
         # 2. 重新构建命令前缀 trie，避免重载后残留旧命令前缀
+        command_registry.unregister_service(service_name)
         self.rebuild_command_trie()
         # 3. 清理当前服务注册的定时任务
         jobs = SchedulerController.service_schedulers.get(self.service, {})
@@ -981,5 +999,11 @@ def driver_startup():
 
     if "ATRI.auth.pipeline" not in sys.modules:
         log.warning("鉴权流水线未加载，服务级策略不会生效")
+    conflicts = command_registry.conflicts()
+    for item in conflicts:
+        log.warning(
+            f"命令冲突：{item['name']}（{item['kind']}）同时属于 "
+            + "、".join(item["owners"])
+        )
     log.success("启动函数执行完成")
     Service.driver_started = True

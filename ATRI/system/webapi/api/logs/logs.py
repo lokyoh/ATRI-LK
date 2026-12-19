@@ -20,6 +20,7 @@ def _serialize(entry: LogEntry) -> str:
             "seq": entry.seq,
             "time": entry.time.strftime("%H:%M:%S"),
             "level": entry.level,
+            "plugin": entry.plugin,
             "text": entry.text,
         }
     )

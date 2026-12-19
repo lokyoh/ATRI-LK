@@ -5,6 +5,7 @@
 
 import subprocess
 import sys
+from pathlib import Path
 
 from ATRI.log import log as logger
 
@@ -101,17 +102,34 @@ class PackageManager:
         logger.info(f"开始卸载包：{packages}")
         return self._run_command(command)
 
-    def install_requirements(self, requirements_file: str) -> tuple[bool, str]:
+    def install_requirements(
+        self,
+        requirements_file: str | Path,
+        target: str | Path | None = None,
+    ) -> tuple[bool, str]:
         """
         从 requirements 文件安装依赖
 
         Args:
             requirements_file: requirements.txt 文件路径
+            target: 安装落点。给出时装进插件私有目录（``--target``），
+                不进宿解释器；``--upgrade`` 用于覆盖上一次装进去的版本。
 
         Returns:
             (成功标志，输出信息) 的元组
         """
-        command = [self.executable, "-m", "pip", "install", "-r", requirements_file]
+        command = [
+            self.executable,
+            "-m",
+            "pip",
+            "install",
+            "-r",
+            str(requirements_file),
+        ]
+        if target is not None:
+            command.extend(
+                ["--target", str(target), "--upgrade", "--no-warn-script-location"]
+            )
 
         logger.info(f"从文件安装依赖：{requirements_file}")
         return self._run_command(command)

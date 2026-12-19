@@ -178,9 +178,92 @@ class PluginConfig:
         self._data: dict[str, Any] = {}
         #: 最近一次 ``update()`` 自动补齐的固定分类路径，供 WebAPI 回显。
         self.last_filled_keys: list[str] = []
+        #: 配置变更订阅者：``update`` / ``set`` / ``reload`` 成功后各通知一次。
+        self._subscribers: list[Callable[[PluginConfig], None]] = []
         self._apply_defaults(self._data, type(self)._fields)
         self.load()
         plugin_config[service] = self
+
+    def subscribe(self, callback: Callable[[PluginConfig], None]) -> Callable[[], None]:
+        """订阅配置变更，返回取消订阅的函数。
+
+        回调在配置真正生效后同步调用；单个回调抛错只记日志，不影响其他订阅者。
+        """
+        if callback not in self._subscribers:
+            self._subscribers.append(callback)
+
+        def _unsubscribe() -> None:
+            with contextlib.suppress(ValueError):
+                self._subscribers.remove(callback)
+
+        return _unsubscribe
+
+    def _notify(self, source: str) -> None:
+        if not self._subscribers:
+            return
+        from ATRI.log import log
+
+        for callback in list(self._subscribers):
+            try:
+                callback(self)
+            except Exception as e:
+                log.error(f"[{self.service}] 配置订阅回调失败（{source}）：{e}")
+
+    def reload(self, *, notify: bool = True) -> PluginConfig:
+        """重新从磁盘读取配置，让外部改动无需重启即可生效。
+
+        - 文件不存在：回到默认值；
+        - 文件损坏 / 校验失败：保留当前生效的配置，备份坏文件并告警；
+        - 读到的值有变化时，通知订阅者一次。
+        """
+        previous = copy.deepcopy(self._data)
+        fresh: dict[str, Any] = {}
+        self._apply_defaults(fresh, type(self)._fields)
+
+        if not self.path.exists():
+            self._data = fresh
+            self.last_filled_keys = []
+            if self.auto_save:
+                self.save()
+            if notify and self._data != previous:
+                self._notify("reload")
+            return self
+
+        try:
+            with open(self.path, encoding="utf-8") as f:
+                saved = json.load(f)
+            if not isinstance(saved, dict):
+                raise ValueError("顶层必须是对象")
+            original = copy.deepcopy(saved)
+            saved = self._migrate_saved(saved)
+            if not isinstance(saved, dict):
+                raise ValueError("迁移后的配置顶层必须是对象")
+            migrated = saved != original
+            self._merge(fresh, saved)
+            old_data = self._data
+            self._data = fresh
+            try:
+                self._normalize_all()
+                errors = self.validate()
+                if errors:
+                    raise ConfigValidationError(errors)
+            except Exception:
+                self._data = old_data
+                raise
+            self.last_filled_keys = []
+            if migrated and self.auto_save:
+                self.save()
+        except Exception as e:
+            self._data = previous
+            self._backup_corrupt_file()
+            from ATRI.log import log
+
+            log.warning(f"[{self.service}] 配置重载失败: {e}，保留当前配置")
+            return self
+
+        if notify and self._data != previous:
+            self._notify("reload")
+        return self
 
     @classmethod
     def get_config(cls, service: str) -> PluginConfig | None:
@@ -369,6 +452,7 @@ class PluginConfig:
         node[keys[-1]] = value
         if auto_save if auto_save is not None else self.auto_save:
             self.save()
+        self._notify("set")
         return self
 
     def update(self, updates: dict):
@@ -401,6 +485,7 @@ class PluginConfig:
             raise
         if self.auto_save:
             self.save()
+        self._notify("update")
         return self
 
     def _apply_update(self, path: str, value: Any, pending_filled: list[str]) -> None:

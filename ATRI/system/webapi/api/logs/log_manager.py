@@ -20,6 +20,8 @@ class LogEntry:
     """loguru 级别名（INFO / WARNING / ERROR / ...），前端不再靠正则猜"""
     text: str
     """带 ANSI 颜色的整行日志，控制台彩色渲染用"""
+    plugin: str = ""
+    """发日志的插件名（``plugin.<name>`` 的 name）；框架日志为空串"""
     seq: int = 0
 
 

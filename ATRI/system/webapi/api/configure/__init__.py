@@ -47,24 +47,41 @@ async def _() -> Result:
 @router.post(
     "/update",
     dependencies=[authentication()],
-    response_model=Result,
+    response_model=Result[dict],
     response_class=JSONResponse,
-    description="更新到最新正式版",
+    description="提交系统更新任务（202 + 任务号，进度查 /tasks/{id}）",
+    status_code=202,
 )
-async def _() -> Result:
+async def _() -> Result[dict]:
     """触发系统自我更新。
 
     与 ``/更新`` 命令同一个实现，更新完成后需手动重启才会生效。
     """
+    from ATRI import tasks as task_manager
     from ATRI.exceptions import str_traceback
     from ATRI.log import log
     from ATRI.system.update import Updater
 
     try:
-        info = await Updater.update()
+
+        async def factory(task_id: str) -> dict:
+            task_manager.update(task_id, stage="更新中", detail="正在拉取并切换代码")
+            info = await Updater.update()
+            if "更新完成" not in info:
+                raise RuntimeError(info)
+            return {"message": info}
+
+        record = task_manager.submit("system.update", "系统更新", factory)
+        return Result.ok(
+            {
+                "task_id": record.id,
+                "kind": record.kind,
+                "title": record.title,
+                "status": record.status,
+            },
+            "系统更新任务已提交",
+            202,
+        )
     except Exception as e:
         log.error(f"/configure/update 调用错误:{str_traceback(e)}")
-        return Result.fail(f"更新失败：{type(e).__name__}: {e}")
-    if "更新完成" in info:
-        return Result.ok(info=info)
-    return Result.fail(info=info)
+        return Result.fail(f"更新任务提交失败：{type(e).__name__}: {e}")

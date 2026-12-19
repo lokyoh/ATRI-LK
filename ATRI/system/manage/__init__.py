@@ -14,7 +14,8 @@ from nonebot.params import ArgPlainText, CommandArg
 
 from ATRI.adapter import view
 from ATRI.auth.ban import purge_expired
-from ATRI.message import MessageBuilder
+from ATRI.exceptions import friendly_error
+from ATRI.message import MessageBuilder, PageMessage
 from ATRI.permission import ADMIN, MASTER
 from ATRI.rule import to_bot
 from ATRI.service import Service
@@ -31,7 +32,6 @@ def handle_command(
     plugin_matcher: type[Matcher],
     func: Callable,
     success_msg: str,
-    fail_msg: str = "操作 {} 失败...原因：\n{}",
 ):
     @plugin_matcher.handle()
     async def handle_cmd(matcher: Matcher, args: Message = CommandArg()):
@@ -60,8 +60,7 @@ def handle_command(
                 msg = result
             await plugin_matcher.send(msg)
         except Exception as e:
-            error_msg = str(e)
-            await plugin_matcher.send(fail_msg.format(target, error_msg))
+            await plugin_matcher.send(friendly_error(e, f"操作 {target}"))
 
 
 def _parse_ban_args(text: str) -> tuple[str, float, str]:
@@ -177,7 +176,7 @@ async def _(event: MessageEvent):
     try:
         enabled = await BotManager().toggle_group_enabled(event)
     except Exception as e:
-        await group_switch.finish(f"操作失败，原因：{e}")
+        await group_switch.finish(friendly_error(e, "切换群开关"))
     await group_switch.finish(f"本群已{'启用' if enabled else '禁用'} ATRI")
 
 
@@ -213,7 +212,7 @@ async def _(event: MessageEvent):
     if not levels:
         await group_level_list.finish("本群还没有设置权限等级")
     rows = [f"{user_id} | {level}" for user_id, level in sorted(levels.items())]
-    await group_level_list.finish("用户ID | 等级\n" + "\n".join(rows))
+    await PageMessage(rows, header="用户ID | 等级\n").send_message(group_level_list)
 
 
 toggle_global_service = plugin.on_command("全局控制", "全局禁用/启用某一服务")
@@ -239,12 +238,20 @@ handle_command(
     "服务 {} 白名单已",
 )
 
-track_error = plugin.on_command("追踪", "根据ID获取对应报错信息", aliases={"track"})
-handle_command(
-    track_error,
-    BotManager().track_error,
-    "{}",
+track_error = plugin.on_command(
+    "追踪", "根据ID获取对应报错信息；不带ID时列出最近错误", aliases={"track"}
 )
+
+
+@track_error.handle()
+async def _(args: Message = CommandArg()):
+    trace_id = args.extract_plain_text().strip()
+    try:
+        result = await BotManager().track_error(trace_id)
+    except Exception as e:
+        await track_error.finish(friendly_error(e, "查询追踪信息"))
+    await track_error.finish(result)
+
 
 apply_friend_req = plugin.on_command("同意好友", "根据申请码同意对应好友申请")
 handle_command(apply_friend_req, BotManager().apply_friend_req, "已同意该申请")
@@ -273,7 +280,9 @@ async def _(event: MessageEvent):
     try:
         result = BotManager().toggle_user_service(target_service, target_user)
     except Exception as e:
-        await toggle_user_service.finish(f"操作失败，原因：{e}")
+        await toggle_user_service.finish(
+            friendly_error(e, f"设置用户 {target_user} 的服务")
+        )
     await toggle_user_service.finish(
         f"已{'允许' if result else '禁止'}用户 {target_user} 使用 {target_service}"
     )
@@ -295,7 +304,9 @@ async def _(event: MessageEvent):
             target_service, target_group
         )
     except Exception as e:
-        await toggle_group_service_white_list.finish(f"操作失败，原因：{e}")
+        await toggle_group_service_white_list.finish(
+            friendly_error(e, f"设置 {target_service} 的白名单")
+        )
     await toggle_user_service.finish(
         f"{target_service} 的白名单已{'添加' if result else '移除'}群 {target_group}"
     )
@@ -381,12 +392,10 @@ async def _():
         apply_comment = apply_data.comment
         cache_list.append(f"{apply_user} | {apply_comment} | {apply_code}")
 
-    result = (
-        "申请人ID | 申请信息 | 申请码\n"
-        + "\n".join(map(str, cache_list))
-        + "\nTip: 使用 同意/拒绝好友 [申请码] 以决定"
+    await PageMessage(cache_list, header="申请人ID | 申请信息 | 申请码\n").send_message(
+        get_friend_req_list
     )
-    await get_friend_req_list.finish(result)
+    await get_friend_req_list.finish("Tip: 使用 同意/拒绝好友 [申请码] 以决定")
 
 
 get_group_req_list = plugin.on_command("群邀请列表", "获取群邀请列表")
@@ -406,12 +415,10 @@ async def _():
         apply_comment = apply_data.comment
         cache_list.append(f"{apply_user} | {apply_comment} | {apply_code}")
 
-    result = (
-        "申请人ID | 申请信息 | 申请码\n"
-        + "\n".join(map(str, cache_list))
-        + "\nTip: 使用 同意/拒绝邀请 [申请码] 以决定"
+    await PageMessage(cache_list, header="申请人ID | 申请信息 | 申请码\n").send_message(
+        get_group_req_list
     )
-    await get_group_req_list.finish(result)
+    await get_group_req_list.finish("Tip: 使用 同意/拒绝邀请 [申请码] 以决定")
 
 
 recall_msg = plugin.on_command("撤回", "撤回 ATRI 已发送的信息", to_bot())

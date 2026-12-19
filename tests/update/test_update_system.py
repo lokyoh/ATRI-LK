@@ -508,8 +508,12 @@ def _switch_to_with(monkeypatch, ds, *, container=True, deps_ok=True, mounted=Tr
         calls["deps"] += 1
         return ds.DependencyResult(ok=deps_ok, changed=True, message="装不上")
 
+    async def fake_backup(previous, branch, target):
+        return ""
+
     monkeypatch.setattr(_git(), "run_git", fake_git)
     monkeypatch.setattr(ds, "_ensure_dependencies", fake_deps)
+    monkeypatch.setattr(ds, "_prepare_update_backup", fake_backup)
     monkeypatch.setattr(ds, "in_container", lambda: container)
     monkeypatch.setattr(ds, "code_mounted", lambda: mounted)
     return calls

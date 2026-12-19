@@ -6,7 +6,12 @@ from fastapi.routing import APIRoute
 
 from ATRI import conf, driver
 from ATRI.exceptions import str_traceback
-from ATRI.log import _LOG_FORMAT, LoguruNameDealer, log
+from ATRI.log import (
+    _LOG_FORMAT,
+    PLUGIN_LOG_EXTRA,
+    LoguruNameDealer,
+    log,
+)
 from ATRI.service import Service
 
 from .api.configure import router as configure_router
@@ -24,6 +29,8 @@ from .api.tabs.manage import router as manage_router
 from .api.tabs.plugin_manage import router as plugin_router
 from .api.tabs.plugin_manage.store import router as store_router
 from .api.tabs.scheduler import router as scheduler_router
+from .api.tabs.system import router as system_router
+from .api.tasks import router as tasks_router
 from .auth import router as auth_router
 from .errors import install_error_handlers
 from .public import init_public
@@ -52,6 +59,8 @@ BaseApiRouter.include_router(lkbot_user_router)
 BaseApiRouter.include_router(history_router)
 BaseApiRouter.include_router(backup_router)
 BaseApiRouter.include_router(scheduler_router)
+BaseApiRouter.include_router(system_router)
+BaseApiRouter.include_router(tasks_router)
 
 WsApiRouter = APIRouter(prefix="/atri/socket")
 
@@ -72,16 +81,19 @@ async def _():
                 LogEntry(
                     time=record["time"],
                     level=record["level"].name,
+                    plugin=str(record["extra"].get(PLUGIN_LOG_EXTRA) or ""),
                     text=str(message).rstrip("\n"),
                 )
             )
 
         log.add(
             log_sink,
-            # 级别与主输出保持一致：生产环境不再把 DEBUG 灌进 WebUI
-            level="DEBUG" if conf.BotConfig.debug else "INFO",
+            # sink 放到 DEBUG，实际门槛交给过滤器：全局 INFO，插件可单独调到 DEBUG
+            level="DEBUG",
             colorize=True,
-            filter=LoguruNameDealer(),
+            filter=LoguruNameDealer(
+                min_level="DEBUG" if conf.BotConfig.debug else "INFO"
+            ),
             format=_LOG_FORMAT,
         )
 

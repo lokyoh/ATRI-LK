@@ -135,6 +135,25 @@ async def _run_poetry(*args: str) -> DependencyResult:
     )
 
 
+async def _prepare_update_backup(previous: str, branch: str, target: str) -> str:
+    """升级前备份 data 并记录回滚点；任一步失败只告警，不阻断更新。"""
+    backup = ""
+    try:
+        from ATRI.system.backup.manager import BackupManager
+
+        backup = str(await BackupManager().create_backup())
+        log.info(f"升级前备份完成：{backup}")
+    except Exception as exc:
+        log.warning(f"升级前自动备份失败，继续更新：{exc}")
+    try:
+        from ATRI.update_guard import record_rollback
+
+        record_rollback(previous, branch, target=target, backup=backup)
+    except Exception as exc:
+        log.warning(f"记录更新回滚点失败：{exc}")
+    return backup
+
+
 async def _ensure_dependencies(previous: str, current: str) -> DependencyResult:
     """依赖清单有变化时执行 ``poetry install``。"""
     if not await _dependency_files_changed(previous, current):
@@ -323,6 +342,12 @@ class Updater:
             notes.append(
                 f"本地改动已备份到 stash：{stash_mark}（需要时用 git stash pop 恢复）"
             )
+
+        backup = await _prepare_update_backup(previous, previous_branch, label)
+        if backup:
+            notes.append(f"升级前已备份数据到：{backup}")
+        if previous:
+            notes.append("若新版本启动失败，下次启动会自动回滚到更新前的版本")
 
         current = await git.head_commit(REPO_DIR)
         if in_container():

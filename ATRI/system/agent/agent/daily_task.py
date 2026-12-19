@@ -84,6 +84,12 @@ async def agent_cleanup_task():
     if removed_notices > 0:
         log.info(f"清理了 {removed_notices} 个服务消息文件")
 
+    from ATRI.exceptions import cleanup_errors
+
+    removed_errors = cleanup_errors(30)
+    if removed_errors > 0:
+        log.info(f"清理了 {removed_errors} 个过期错误记录")
+
     current_time = now()
     target_year = current_time.year - 2
     start_of_year = current_time.replace(

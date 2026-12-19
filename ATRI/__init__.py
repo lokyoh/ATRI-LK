@@ -34,6 +34,9 @@ def init():
     from ATRI.load import load_atri
 
     load_atri()
+    from .update_guard import clear_rollback
+
+    clear_rollback()
 
 
 def run():

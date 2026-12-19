@@ -30,6 +30,7 @@ def test_backup_and_scheduler_routes_registered():
         "/backup/get_backups",
         "/backup/create_backup",
         "/backup/delete_backup",
+        "/backup/restore_backup",
     ):
         assert path in backup_paths, path
     for path in (
@@ -93,6 +94,26 @@ def test_delete_backup_missing_returns_404(temp_backup_dir):
 
     result = asyncio.run(
         _endpoint(router, "/backup/delete_backup")("atri-backup-20260101-000000.zip")
+    )
+    assert result.suc is False
+    assert result.code == 404
+
+
+def test_restore_backup_rejects_bad_name():
+    from ATRI.system.webapi.api.tabs.backup import router
+
+    result = asyncio.run(
+        _endpoint(router, "/backup/restore_backup")("../../config.yml")
+    )
+    assert result.suc is False
+    assert result.code == 400
+
+
+def test_restore_backup_missing_returns_404(temp_backup_dir):
+    from ATRI.system.webapi.api.tabs.backup import router
+
+    result = asyncio.run(
+        _endpoint(router, "/backup/restore_backup")("atri-backup-20260101-000000.zip")
     )
     assert result.suc is False
     assert result.code == 404

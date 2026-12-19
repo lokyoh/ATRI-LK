@@ -9,6 +9,7 @@ from nonebot.adapters.onebot.v11 import MessageSegment
 from ATRI.configs import Field, PluginConfig
 from ATRI.exceptions import BaseBotException
 from ATRI.log import log
+from ATRI.permission import MASTER
 from ATRI.service import Service
 from ATRI.system.lkbot.tools.get_pic import local_image
 from ATRI.utils import Limiter
@@ -44,6 +45,20 @@ status = plugin.on_command("status", "检查 ATRI 运行资源占用")
 async def _():
     msg, _ = get_status()
     await status.send(msg)
+
+
+selfcheck = plugin.on_command(
+    "自检",
+    "检查运行环境（Python / git / 浏览器 / 数据库 / 磁盘 / 端口 / 模型）",
+    permission=MASTER,
+)
+
+
+@selfcheck.handle()
+async def _():
+    from ATRI.selfcheck import format_results, run_checks
+
+    await selfcheck.finish(format_results(await run_checks()))
 
 
 check = plugin.on_command("status.check", "定时检查开关")

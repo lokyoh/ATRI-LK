@@ -6,7 +6,7 @@ from nonebot.adapters import Bot
 from ATRI.adapter import view
 from ATRI.auth import ban as auth_ban
 from ATRI.bot import BotStatus
-from ATRI.exceptions import load_error
+from ATRI.exceptions import list_errors, load_error
 from ATRI.message import MessageBuilder
 from ATRI.service import ServiceTools
 from ATRI.utils import FileDealer
@@ -207,10 +207,19 @@ class BotManager:
         return result
 
     async def track_error(self, trace_id: str) -> str:
+        trace_id = (trace_id or "").strip()
+        if not trace_id:
+            recent = list_errors(20)
+            if not recent:
+                return "还没有任何错误记录"
+            lines = ["最近 20 条错误（用 /追踪 <ID> 查看详情）："]
+            for info in recent:
+                lines.append(f"{info.track_id} | {info.time} | {info.prompt}")
+            return "\n".join(lines)
         try:
             data = load_error(trace_id)
         except Exception:
-            raise Exception("未找到对应ID的信息")
+            raise ValueError(f"未找到追踪ID：{trace_id}")
 
         return _TRACEBACK_FORMAT.format(
             trace_id=data.track_id,

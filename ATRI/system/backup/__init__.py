@@ -1,4 +1,8 @@
+import time
+
+from ATRI.exceptions import friendly_error
 from ATRI.log import log
+from ATRI.message import PageMessage
 from ATRI.permission import MASTER
 from ATRI.service import Service
 
@@ -43,7 +47,20 @@ backup = plugin.on_command("备份", "立即备份 data 目录与数据库")
 
 @backup.handle()
 async def _():
-    await backup.finish(f"备份完成：{await create_backup()}")
+    await backup.send("开始备份，请稍候…")
+    started = time.monotonic()
+    try:
+        path = await create_backup()
+    except Exception as e:
+        await backup.finish(
+            friendly_error(
+                e,
+                "备份",
+                hint="可检查 data/backups 的写权限后重试，或到 WebUI 备份页查看",
+            )
+        )
+    elapsed = time.monotonic() - started
+    await backup.finish(f"备份完成（耗时 {elapsed:.1f}s）：{path}")
 
 
 backup_list = plugin.on_command("备份列表", "列出已有的备份")
@@ -57,7 +74,7 @@ async def _():
     lines = [
         f"{path.name}（{path.stat().st_size / 1024 / 1024:.1f} MB）" for path in backups
     ]
-    await backup_list.finish("已有备份：\n" + "\n".join(lines))
+    await PageMessage(lines, header="已有备份：\n").send_message(backup_list)
 
 
 if backup_config.get("enabled"):

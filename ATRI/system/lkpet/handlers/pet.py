@@ -18,6 +18,7 @@ from nonebot.adapters import Message as BaseMessage
 from nonebot.adapters.onebot.v11 import Bot as OneBot11
 from nonebot.params import CommandArg, Depends
 
+from ATRI.exceptions import friendly_error
 from ATRI.log import log
 from ATRI.message import img_msg
 from ATRI.system.htmlrender import text_to_pic
@@ -328,7 +329,7 @@ async def handle_create(event: Event, args: BaseMessage = CommandArg()):
             player_id, personality, name, instruction=instruction
         )
     except ValueError as exc:
-        await reply.finish(pet_create_matcher, f"❌ {exc}")
+        await reply.finish(pet_create_matcher, friendly_error(exc, "创建宠物"))
 
     await tutorial.start_tutorial(pet)
     for _ in range(3):  # welcome / choose_personality / choose_name 已由创建流程完成
@@ -386,7 +387,7 @@ async def handle_feed(event: Event):
         # 喂食不再区分食物：饱食恢复固定值（interactions.yaml effects.feed）。
         result = await interaction.feed(pet)
     except ValueError as exc:
-        await reply.finish(pet_feed_matcher, f"❌ {exc}")
+        await reply.finish(pet_feed_matcher, friendly_error(exc, "喂食"))
 
     hint = await _tutorial_prompt(pet, "first_feed")
     await pet_core.save_pet(pet)
@@ -407,7 +408,7 @@ async def handle_play(event: Event):
     try:
         result = await interaction.play(pet)
     except ValueError as exc:
-        await reply.finish(pet_play_matcher, f"❌ {exc}")
+        await reply.finish(pet_play_matcher, friendly_error(exc, "逗玩"))
 
     hint = await _tutorial_prompt(pet, "first_play")
     await pet_core.save_pet(pet)
@@ -428,7 +429,7 @@ async def handle_bathe(event: Event):
     try:
         result = await interaction.bathe(pet)
     except ValueError as exc:
-        await reply.finish(pet_bathe_matcher, f"❌ {exc}")
+        await reply.finish(pet_bathe_matcher, friendly_error(exc, "洗澡"))
 
     await pet_core.save_pet(pet)
     await reply.finish(
@@ -448,7 +449,7 @@ async def handle_rest(event: Event):
     try:
         result = await interaction.rest(pet)
     except ValueError as exc:
-        await reply.finish(pet_rest_matcher, f"❌ {exc}")
+        await reply.finish(pet_rest_matcher, friendly_error(exc, "休息"))
 
     await pet_core.save_pet(pet)
     await reply.finish(
@@ -547,7 +548,7 @@ async def handle_talent(event: Event, args: BaseMessage = CommandArg()):
         # allocate_talent 是同步函数（返回 dict），不能 await——await dict 抛 TypeError。
         result = talents.allocate_talent(pet, talent_id)
     except ValueError as exc:
-        await reply.finish(pet_talent_matcher, f"❌ {exc}")
+        await reply.finish(pet_talent_matcher, friendly_error(exc, "分配天赋"))
 
     await pet_core.save_pet(pet)
     # 加完一点立刻重画整张卡：玩家下一步通常还是加点，让最新等级与剩下的
@@ -619,7 +620,7 @@ async def handle_reincarnate(event: Event, args: BaseMessage = CommandArg()):
             biography_hook=biography.add_biography_entry,
         )
     except ValueError as exc:
-        await reply.finish(pet_reincarnate_matcher, f"❌ {exc}")
+        await reply.finish(pet_reincarnate_matcher, friendly_error(exc, "轮回"))
 
     await pet_core.save_pet(pet)
     # 轮回完成 = 新的一世刚开局，最该做的是照护与成长，不是配技能/逛商店。
@@ -905,7 +906,7 @@ async def handle_rename(event: Event, args: BaseMessage = CommandArg()):
     try:
         new_name = pet_core.clean_and_validate_name(raw)
     except ValueError as exc:
-        await reply.finish(pet_rename_matcher, f"❌ {exc}")
+        await reply.finish(pet_rename_matcher, friendly_error(exc, "改名"))
 
     old_name, new_name = await pet_core.rename_pet(pet, new_name)
     await reply.finish(
@@ -1072,7 +1073,7 @@ async def handle_rogue(event: Event, args: BaseMessage = CommandArg()):
             else:
                 msg = _never_empty(text("rogue.usage", ""), _rogue_usage())
     except ValueError as exc:
-        await reply.finish(pet_rogue_matcher, f"❌ {exc}")
+        await reply.finish(pet_rogue_matcher, friendly_error(exc, "肉鸽指令"))
     except Exception as exc:  # 未知错误也要给用户回执，不静默吞掉对话
         log.warning(f"宠物.肉鸽 处理失败：{exc!r}")
         await reply.finish(pet_rogue_matcher, "❌ 肉鸽指令执行出错，请查看机器人日志。")
@@ -1916,7 +1917,7 @@ async def handle_train(event: Event):
             menus.shortage_menu(getattr(exc, "hints", None)),
         )
     except ValueError as exc:
-        await reply.finish(pet_train_matcher, f"❌ {exc}")
+        await reply.finish(pet_train_matcher, friendly_error(exc, "训练"))
 
     await pet_core.save_pet(pet)
     await reply.finish(

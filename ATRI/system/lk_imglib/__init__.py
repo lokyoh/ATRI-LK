@@ -4,6 +4,7 @@ from nonebot.internal.matcher import Matcher
 from nonebot.internal.params import ArgPlainText
 from nonebot.params import CommandArg
 
+from ATRI.exceptions import friendly_error
 from ATRI.message import img_msg
 from ATRI.service import Service
 from ATRI.utils import request
@@ -56,7 +57,9 @@ async def _(event: MessageEvent, text: str = ArgPlainText("img_path")):
             img_name=img_name, img_data=resp.content, libname=libname
         )
     except Exception as e:
-        await global_tu_add.finish(f"怎么办，保存图片失败了捏：{e}")
+        await global_tu_add.finish(
+            friendly_error(e, "保存图片", hint="请确认图片链接可访问后再试")
+        )
     await global_tu_add.finish(
         f"添加 {img_name} 进 {libname if libname else '默认'} 库成功"
     )
@@ -95,7 +98,9 @@ async def _(event: GroupMessageEvent, text: str = ArgPlainText("img_path")):
         resp.raise_for_status()
         manager.save_image(img_name=img_name, img_data=resp.content, libname=libname)
     except Exception as e:
-        await tu_add.finish(f"怎么办，保存图片失败了捏：{e}")
+        await tu_add.finish(
+            friendly_error(e, "保存图片", hint="请确认图片链接可访问后再试")
+        )
     await tu_add.finish(f"添加 {img_name} 进 {libname if libname else '默认'} 库成功")
 
 

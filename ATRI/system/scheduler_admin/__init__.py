@@ -2,10 +2,11 @@ from nonebot.adapters import Message
 from nonebot.params import CommandArg
 
 from ATRI.exceptions import BotRuntimeError
+from ATRI.message import PageMessage
 from ATRI.permission import MASTER
 from ATRI.service import Service
 
-from .data_source import describe_jobs, resolve_job
+from .data_source import describe_jobs, job_rows, resolve_job
 
 plugin = (
     Service(
@@ -24,7 +25,12 @@ job_list = plugin.on_command("任务列表", "列出定时任务，可附带服�
 @job_list.handle()
 async def _(args: Message = CommandArg()):
     service = args.extract_plain_text().strip() or None
-    await job_list.finish(describe_jobs(service))
+    rows = job_rows(service)
+    if not rows:
+        await job_list.finish(describe_jobs(service))
+    await PageMessage(
+        rows, header="服务 | 任务 | 触发器 | 状态 | 下次执行\n"
+    ).send_message(job_list)
 
 
 job_pause = plugin.on_command("任务暂停", "暂停指定任务（服务:任务名）")

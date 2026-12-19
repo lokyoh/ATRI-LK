@@ -22,6 +22,15 @@ def _next_run(job: SchedulerJob) -> str:
     return next_run.strftime("%Y-%m-%d %H:%M:%S") if next_run else "-"
 
 
+def job_rows(service: str | None = None) -> list[str]:
+    """把任务列表格式化成一行一项，供分页发送。"""
+    rows = []
+    for svc, name, job in iter_jobs(service):
+        state = "已暂停" if job.is_paused else "运行中"
+        rows.append(f"{svc} | {name} | {job.trigger_text} | {state} | {_next_run(job)}")
+    return rows
+
+
 def describe_jobs(service: str | None = None) -> str:
     """把任务列表格式化成可直接发送的文本。"""
     rows = iter_jobs(service)
@@ -29,12 +38,7 @@ def describe_jobs(service: str | None = None) -> str:
         if service:
             return f"服务`{service}`下没有定时任务。"
         return "当前没有任何定时任务。"
-    lines = ["服务 | 任务 | 触发器 | 状态 | 下次执行"]
-    for svc, name, job in rows:
-        state = "已暂停" if job.is_paused else "运行中"
-        lines.append(
-            f"{svc} | {name} | {job.trigger_text} | {state} | {_next_run(job)}"
-        )
+    lines = ["服务 | 任务 | 触发器 | 状态 | 下次执行", *job_rows(service)]
     return "\n".join(lines)
 
 

@@ -434,6 +434,13 @@ def _format_call(
     error: BaseException | None = None,
 ) -> str:
     timestamp = now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+    trace_id = ""
+    try:
+        from ATRI import trace as atri_trace
+
+        trace_id = atri_trace.current_id()
+    except Exception:
+        pass
     if error is None:
         status = f"Tokens: {_render_usage(usage)}"
     else:
@@ -441,7 +448,8 @@ def _format_call(
     lines = [
         "-" * 100,
         (
-            f"{timestamp} | 模型={model_name} | 模型ID={model_id} | "
+            f"{timestamp} | trace={trace_id or '-'} | "
+            f"模型={model_name} | 模型ID={model_id} | "
             f"类型={model_type} | 事件={event} | 耗时={duration:.3f}s | {status}"
         ),
         "--- 输入 ---",

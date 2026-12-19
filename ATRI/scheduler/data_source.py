@@ -664,9 +664,13 @@ async def _run_expired(func, kwargs: dict, service: str = "", name: str = "") ->
         waited += _WAIT_BOT_INTERVAL
 
     try:
-        await func(**kwargs)
+        result = await func(**kwargs)
     except Exception as exc:
         log.warning(f"补发过期任务失败：{exc}")
+        return
+    if result is False:
+        # 任务自己说「没送达，还能再试」：保留记录，下次启动继续补。
+        log.warning(f"补发过期任务 {service}:{name} 未送达，保留待下次启动重试")
         return
     if service and name:
         _forget_job(service, name)

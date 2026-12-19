@@ -29,6 +29,16 @@ def _telemetry_dir() -> Path:
     return path
 
 
+def _current_trace_id() -> str:
+    """当前消息的 trace_id；没有绑定时为空串。"""
+    try:
+        from ATRI import trace
+
+        return trace.current_id()
+    except Exception:
+        return ""
+
+
 class Telemetry:
     """采集器。
 
@@ -69,6 +79,10 @@ class Telemetry:
                 "event": str(event),
             }
             payload.update({k: v for k, v in fields.items() if v is not None})
+            if "trace_id" not in payload:
+                trace_id = _current_trace_id()
+                if trace_id:
+                    payload["trace_id"] = trace_id
             line = json.dumps(payload, ensure_ascii=False, default=str)
             root = _telemetry_dir()
             with self._lock:

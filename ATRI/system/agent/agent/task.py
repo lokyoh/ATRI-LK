@@ -1,7 +1,9 @@
+import asyncio
 import json
 import time
 import uuid
 
+from ATRI.adapter.channel import SendOutcome
 from ATRI.log import log
 from ATRI.scheduler import ATRIScheduler
 
@@ -17,6 +19,12 @@ MAX_TASKS_PER_CHAT = 10
 #: 任务名前缀。核心调度器按 `<service>:<name>` 入库，
 #: 这里统一加前缀，避免与将来其他使用者的任务重名。
 _JOB_PREFIX = "agent:"
+
+#: 一次性任务最多投递几次。每次失败都写进库，重启后从上次的进度继续。
+MAX_DELIVERY_ATTEMPTS = 3
+
+#: 两次投递之间的等待秒数。给平台一个缓冲，不要把失败当成立即重试的信号。
+DELIVERY_RETRY_DELAY = 5.0
 
 
 def _now() -> float:
@@ -179,6 +187,34 @@ async def _unregister(task_id: str) -> None:
         log.debug(f"删除任务记录 {name} 失败：{exc}")
 
 
+async def _persist_task(task: dict) -> None:
+    """把任务的最新状态（attempts 等）写回库；失败只记 debug。
+
+    重试进度必须落盘：否则重启后 ``restore`` 会从 ``attempts=0`` 重新开始，
+    已经失败的提醒被无限重放。
+    """
+    task_id = str(task.get("id") or "")
+    if not task_id:
+        return
+    try:
+        from ATRI.scheduler.model import SchedulerTask
+
+        row = await SchedulerTask.filter(key=f"ATRI:{_JOB_PREFIX}{task_id}").first()
+        if row is None:
+            return
+        try:
+            payload = json.loads(row.job_kwargs or "{}")
+        except (TypeError, ValueError):
+            payload = {}
+        if not isinstance(payload, dict):
+            payload = {}
+        payload["task"] = _prune(task)
+        row.job_kwargs = json.dumps(payload, ensure_ascii=False)
+        await row.save()
+    except Exception as exc:
+        log.debug(f"保存任务 {task_id} 的重试进度失败：{exc}")
+
+
 #: 等 bot 上线的上限（秒）。机器人刚启动时 WebSocket 反向连接还没建立，
 #: `get_bots()` 是空的——此时直接发只会得到「没有可用的 bot」。
 #: 任务是真的到点了，等几秒比丢掉强。
@@ -236,8 +272,17 @@ async def _wait_for_bots() -> list:
     return []
 
 
-async def _send(task: dict) -> None:
+async def _send(task: dict) -> bool:
     """到点执行：**唤起 Agent 思考**，由她自己决定说什么。
+
+    返回这次执行是否已经「收口」：
+
+    - ``True``：送达、状态未知、任务作废，或已达重试上限——不需要再补发；
+    - ``False``：明确没送达且还能再试——补发路径要保留库里的任务。
+
+    补发路径（``scheduler.restore`` → ``_run_expired``）以前只看「函数有没有
+    抛异常」，``_send`` 正常返回就删掉记录，于是「平台失败」被当成「已经说过」
+    永久丢掉。现在由这个返回值决定留不留。
 
     **没有去向的任务一律不调用**：`bot_id` 缺失意味着这条任务无法归属到
     任何一个 bot，发出去就是「不知道谁在哪个群说话」。这种任务不猜、不试，
@@ -253,7 +298,8 @@ async def _send(task: dict) -> None:
     chat_id = str(task.get("chat_id") or "")
     cue = str(task.get("message") or "")
     if not chat_id or not cue:
-        return
+        await _unregister(task.get("id") or "")
+        return True
 
     wanted = str(task.get("bot_id") or "")
     if not wanted:
@@ -262,7 +308,7 @@ async def _send(task: dict) -> None:
         # 留着它只会在每次启动时被当成「过期任务」补发一遍。
         log.warning(f"定时任务「{task.get('name')}」没有去向（无 bot_id），已作废")
         await _unregister(task.get("id") or "")
-        return
+        return True
 
     from .sender import is_chat_gone
 
@@ -270,7 +316,10 @@ async def _send(task: dict) -> None:
         # 这个群已经确认发不进去了（注销/被踢）。再唤起一次 Agent 只会重复
         # 生成内容、重复失败，还会让用户以为「她一直在说话」。
         log.warning(f"定时任务「{task.get('name')}」的会话 {chat_id} 已不可用，跳过")
-        return
+        if task.get("kind") == "once":
+            # 一次性任务已经没有下一次机会，留着只会在每次启动时被补发一遍。
+            await _unregister(task.get("id") or "")
+        return True
 
     bots = await _wait_for_bots()
     if not bots:
@@ -278,7 +327,7 @@ async def _send(task: dict) -> None:
             f"定时任务 {task.get('name')} 到点但等了 {WAIT_BOT_TIMEOUT:.0f} 秒"
             "仍没有可用的 bot，放弃本次"
         )
-        return
+        return False
     bot = None
     for b in bots:
         if str(getattr(b, "self_id", "")) == wanted:
@@ -294,34 +343,75 @@ async def _send(task: dict) -> None:
             f"定时任务「{task.get('name')}」原定 bot {wanted} 不在线，"
             "放弃本次（换 bot 发往同一个群不安全）"
         )
-        return
-    try:
-        await _run_agent(
-            chat_id,
-            bot,
-            cue,
-            task.get("name") or "",
-            user_id=str(task.get("user_id") or ""),
-            level=str(task.get("level") or ""),
-            group_id=str(task.get("group_id") or ""),
+        return False
+    is_once = task.get("kind") == "once"
+    # 只有一次性任务跨重启沿用重试进度：周期任务每次到点都是新内容，
+    # 上次没送达不该扣这次的重试预算。
+    attempts = int(task.get("attempts") or 0) if is_once else 0
+    if attempts >= MAX_DELIVERY_ATTEMPTS:
+        log.warning(
+            f"定时任务「{task.get('name')}」已失败 {attempts} 次，达到上限，放弃"
         )
-    except Exception as exc:
-        log.warning(f"定时任务「{task.get('name')}」唤起 Agent 失败：{exc}")
-        return
+        if is_once:
+            await _unregister(task.get("id") or "")
+        return True
+
+    outcome = SendOutcome.NOT_SENT
+    while attempts < MAX_DELIVERY_ATTEMPTS:
+        try:
+            outcome = await _run_agent(
+                chat_id,
+                bot,
+                cue,
+                task.get("name") or "",
+                user_id=str(task.get("user_id") or ""),
+                level=str(task.get("level") or ""),
+                group_id=str(task.get("group_id") or ""),
+            )
+        except Exception as exc:
+            log.warning(f"定时任务「{task.get('name')}」唤起 Agent 失败：{exc}")
+            outcome = SendOutcome.NOT_SENT
+
+        if outcome is not SendOutcome.NOT_SENT:
+            break
+
+        attempts += 1
+        if is_once:
+            task["attempts"] = attempts
+            await _persist_task(task)
+        if attempts >= MAX_DELIVERY_ATTEMPTS:
+            break
+        log.info(
+            f"定时任务「{task.get('name')}」第 {attempts} 次未送达，"
+            f"{DELIVERY_RETRY_DELAY:g} 秒后重试"
+        )
+        await asyncio.sleep(DELIVERY_RETRY_DELAY)
+
     from .sender import is_chat_gone as _gone
 
-    if _gone(chat_id):
-        # 思考过程中发送失败，且平台明确表示这个会话没了。日志要如实说
-        # 「没发出去」，而不是只报「已唤起 Agent」——后者会让排查的人以为
-        # 消息发出去了，只是没看到内容。
-        log.warning(
-            f"定时任务「{task.get('name')}」已唤起 Agent，但会话 {chat_id} "
-            "已不可用，本次内容没有发出"
-        )
-    else:
+    if outcome is SendOutcome.SENT:
+        if task.pop("attempts", None) is not None:
+            # 周期任务成功后清零，下一次失败重新计数。
+            await _persist_task(task)
         log.info(f"定时任务「{task.get('name')}」已唤起 Agent（会话 {chat_id}）")
-    if task.get("kind") == "once":
+    elif outcome is SendOutcome.UNKNOWN:
+        # 超时等无法确认的情况：平台可能已经收到，再重试就是两条。
+        log.warning(f"定时任务「{task.get('name')}」发送状态未知，为避免重复不再重试")
+    else:
+        log.warning(
+            f"定时任务「{task.get('name')}」重试 {attempts} 次仍未送达，"
+            "记录保留但不再自动重发"
+        )
+        if _gone(chat_id):
+            log.warning(
+                f"定时任务「{task.get('name')}」的会话 {chat_id} 已不可用，"
+                "本次内容没有发出"
+            )
+
+    if task.get("kind") == "once" and outcome is not SendOutcome.NOT_SENT:
         await _unregister(task.get("id") or "")
+    # 明确没送达：任务留在库里，下次启动或下次到点再试。
+    return outcome is not SendOutcome.NOT_SENT
 
 
 async def _run_agent(
@@ -332,8 +422,8 @@ async def _run_agent(
     user_id: str = "",
     level: str = "",
     group_id: str = "",
-) -> None:
-    """用一次完整的思考来回应定时任务的提醒。
+) -> SendOutcome:
+    """用一次完整的思考来回应定时任务的提醒，返回投递结果。
 
     :param user_id: 委托这条提醒的人。传进去之后，提示词里会带上
         「和这个人的关系 / 关于他的记忆 / 用户画像」——
@@ -343,7 +433,7 @@ async def _run_agent(
     """
     if not has_dialog_model():
         log.debug("没有可用的对话模型，定时任务跳过唤起 Agent")
-        return
+        return SendOutcome.NOT_SENT
 
     from .sender import BotChatSender
 
@@ -359,13 +449,17 @@ async def _run_agent(
         level=level,
         group_id=group_id,
     )
-    if sender.sent_count:
-        from .history import record_agent_speech
+    if not sender.sent_count:
+        if sender.last_outcome is SendOutcome.UNKNOWN:
+            return SendOutcome.UNKNOWN
+        return SendOutcome.NOT_SENT
+    from .history import record_agent_speech
 
-        # 定时任务说出的话是她自己说的，与主动开口同一条路径进聊天历史。
-        record_agent_speech(chat_id, list(sender.sent))
-        for md_file, _ in sender.md_refs:
-            record_agent_speech(chat_id, f"[md:{md_file}]")
+    # 定时任务说出的话是她自己说的，与主动开口同一条路径进聊天历史。
+    record_agent_speech(chat_id, list(sender.sent))
+    for md_file, _ in sender.md_refs:
+        record_agent_speech(chat_id, f"[md:{md_file}]")
+    return SendOutcome.SENT
 
 
 async def create_once(

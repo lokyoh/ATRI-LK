@@ -58,9 +58,10 @@ class TraceBuffer:
         user_id: str,
         group_id: str,
         duration_ms: float = 0.0,
+        trace_id: str | None = None,
     ) -> AuthTrace:
         entry = AuthTrace(
-            trace_id=uuid.uuid4().hex[:12],
+            trace_id=trace_id or uuid.uuid4().hex[:12],
             created_at=time.time(),
             decision=decision,
             stage=stage,

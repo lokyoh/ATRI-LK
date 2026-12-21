@@ -10,7 +10,6 @@ from ...llm import ModelRequestError, llm_manager
 from ..history import history_logger
 from ..telemetry import telemetry
 from .database import (
-    EMBEDDING_MODEL_KEY,
     EXPIRED_GRACE_DAYS,
     SELF_SUBJECT,
     VALID_UNTIL_KEY,
@@ -206,12 +205,41 @@ class MemoryManager:
             subject=subject,
             embedding_model=model_id or None,
         )
+        await self._lazy_rebuild_hits(rows, model_id)
         telemetry.memory(
             queried=True,
             hits=len(rows),
             top_similarity=(rows[0].get("similarity") if rows else None),
         )
         return [public_view(m) for m in rows]
+
+    async def _rebuild_hit_vector(self, row: dict[str, Any], model_id: str) -> None:
+        """命中待重建记忆时就地补算它的向量（惰性重建，失败静默）。"""
+        mem_id = row.get("id")
+        content = str(row.get("content") or "").strip()
+        if mem_id is None or not content or not model_id:
+            return
+        try:
+            if self.database.is_vector_trusted(int(mem_id), model_id):
+                return
+            expected = self.database.vector_model(int(mem_id))
+            vectors = (
+                await llm_manager.call_agent(
+                    "embedding", content, "惰性补算记忆向量", app_id="memorylazy"
+                )
+            ).content
+            vector = vectors[0]
+            self.database.update_embedding(
+                int(mem_id), vector, model_id, expected_model=expected
+            )
+        except Exception as exc:
+            log.debug(f"惰性补算记忆向量失败（不影响本轮）：{exc}")
+
+    async def _lazy_rebuild_hits(
+        self, rows: list[dict[str, Any]], model_id: str
+    ) -> None:
+        for row in rows[:3]:
+            await self._rebuild_hit_vector(row, model_id)
 
     def _lexical_memories(
         self,
@@ -297,7 +325,16 @@ class MemoryManager:
                 return None
             if not _in_scope(row, chat_id, subject):
                 return None
-        return self.database.access_memory(int(memory_id), reinforce)
+        result = self.database.access_memory(int(memory_id), reinforce)
+        if result is not None and _has_embedding_model():
+            try:
+                _, model_id = llm_manager.embedding_identity()
+            except Exception:
+                model_id = ""
+            if model_id:
+                # 查得到、用得上的记忆优先补向量，下次检索就能走语义。
+                await self._rebuild_hit_vector(result, model_id)
+        return result
 
     async def add_memory(
         self,
@@ -313,6 +350,7 @@ class MemoryManager:
             return None
         importance = min(1.0, max(0.0, float(importance)))
         vector: list[float] | None = None
+        model_id = ""
         meta: dict[str, Any] = {"chat_id": str(chat_id), "source": "daily_summary"}
         if valid_until:
             meta[VALID_UNTIL_KEY] = float(valid_until)
@@ -325,8 +363,7 @@ class MemoryManager:
                 ).content
                 vector = vectors[0]
                 _, model_id = llm_manager.embedding_identity()
-                if model_id:
-                    meta[EMBEDDING_MODEL_KEY] = model_id
+                model_id = str(model_id or "")
             except (
                 IndexError,
                 KeyError,
@@ -344,6 +381,7 @@ class MemoryManager:
             metadata=meta,
             subject=subject,
             emotion=emotion,
+            embedding_model=model_id,
         )
 
     async def summarize(self, chat_id, history):
@@ -517,7 +555,14 @@ async def backfill_vectors(limit: int = VECTOR_BACKFILL_PER_RUN) -> int:
     _, model_id = llm_manager.embedding_identity()
     if not model_id:
         return 0
-    pending = memory_manager.database.vectors_needing_rebuild(model_id, limit)
+    database = memory_manager.database
+    cursor = database.get_rebuild_cursor(model_id)
+    pending = database.vectors_needing_rebuild(model_id, limit, after_id=cursor)
+    if not pending and cursor:
+        # 跑到尾部还没补完：从头再扫一遍，避免新增/换模型的行被断点漏掉。
+        cursor = 0
+        database.set_rebuild_cursor(model_id, 0)
+        pending = database.vectors_needing_rebuild(model_id, limit, after_id=0)
     if not pending:
         return 0
     done = 0
@@ -542,10 +587,13 @@ async def backfill_vectors(limit: int = VECTOR_BACKFILL_PER_RUN) -> int:
         ) as exc:
             log.warning(f"补算记忆向量失败，本轮中止（已补 {done} 条）：{exc}")
             break
-        if memory_manager.database.update_embedding(
+        updated = database.update_embedding(
             item["id"], vector, model_id, expected_model=item["model"]
-        ):
+        )
+        if updated:
             done += 1
+        cursor = max(cursor, int(item["id"]))
+        database.set_rebuild_cursor(model_id, cursor)
     if done:
         log.info(f"补算记忆向量 {done} 条（模型 {model_id}）")
     return done

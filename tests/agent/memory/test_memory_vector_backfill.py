@@ -73,7 +73,7 @@ def test_count_matches_pending(db):
     )
     db.add_memory(
         "绿茶",
-        embedding=[1.0, 0.0],
+        embedding=[0.0, 1.0],
         metadata={"chat_id": "A", EMBEDDING_MODEL_KEY: "old"},
     )
 
@@ -89,7 +89,8 @@ def test_update_embedding_writes_vector_and_model(db):
 
     row = db.get_memory(1)
     assert row["embedding"] == pytest.approx([0.5, 0.5])
-    assert row["metadata"][EMBEDDING_MODEL_KEY] == "m"
+    assert db.vector_model(1) == "m"
+    assert EMBEDDING_MODEL_KEY not in row["metadata"]
 
 
 def test_update_embedding_is_optimistic(db):
@@ -139,7 +140,8 @@ def test_backfill_writes_every_pending(db, monkeypatch):
     db.add_memory("年糕", embedding=[], metadata={"chat_id": "A"})
 
     assert asyncio.run(mod.backfill_vectors()) == 2
-    assert db.get_memory(1)["metadata"][EMBEDDING_MODEL_KEY] == "m"
+    assert db.vector_model(1) == "m"
+    assert EMBEDDING_MODEL_KEY not in db.get_memory(1)["metadata"]
     assert db.vectors_needing_rebuild("m") == []
 
 

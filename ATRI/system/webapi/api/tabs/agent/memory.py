@@ -8,7 +8,6 @@ from ATRI.exceptions import str_traceback
 from ATRI.log import log
 from ATRI.system.agent.agent.memory.database import (
     CONSOLIDATED_KEY,
-    EMBEDDING_MODEL_KEY,
     EMOTION_KEY,
     VALID_UNTIL_KEY,
     chat_scope,
@@ -57,7 +56,7 @@ class MemoryPage(BaseModel):
 
 def _to_item(row: dict) -> MemoryItem:
     meta = row.get("metadata") or {}
-    model_id = str(meta.get(EMBEDDING_MODEL_KEY) or "")
+    model_id = str(row.get("embedding_model") or "")
     return MemoryItem(
         id=int(row["id"]),
         content=str(row.get("content") or ""),

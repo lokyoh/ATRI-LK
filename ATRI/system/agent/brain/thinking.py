@@ -155,12 +155,17 @@ async def _prefetch_memory(chat_id: str, user_id: str, message: str) -> str:
         return ""
     if not rows:
         return ""
+    unsure = any(row.get("lexical_fallback") for row in rows)
     rendered = render_memories(
         "",
         rows,
         limit=len(rows),
         budget=300,
-        heading="刚才聊到的事让你想起了这些（自然地想起，不要逐条复述）：",
+        heading=(
+            "刚才聊到的事让你隐约想起了这些（记得不太清楚，自然地想起，不要逐条复述）："
+            if unsure
+            else "刚才聊到的事让你想起了这些（自然地想起，不要逐条复述）："
+        ),
     )
     return f"\n{rendered}\n" if rendered else ""
 

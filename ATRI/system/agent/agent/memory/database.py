@@ -32,6 +32,12 @@ SELF_SUBJECT = "self"
 #: 换模型后旧向量与新向量不在同一语义空间，余弦值不可比——检索时据此排除。
 EMBEDDING_MODEL_KEY = "embedding_model"
 
+#: 旧数据把模型标识写在 metadata 里；启动时搬到 memory_vectors.model 并清掉。
+_LEGACY_EMBEDDING_MODEL_KEY = EMBEDDING_MODEL_KEY
+
+#: 词法兜底命中的固定基础分：不与余弦值直接比大小（两把尺子）。
+LEXICAL_FALLBACK_SIMILARITY = 0.5
+
 #: 记忆的情绪强度（-1.0 ~ 1.0）在 metadata 里的键名。
 #: 与 importance 是两件事：importance 决定「值不值得记」，
 #: emotion 决定「记得多牢、会不会被突然想起」。
@@ -134,7 +140,13 @@ def is_expired(metadata: dict[str, Any] | None, now: float | None = None) -> boo
 def public_view(memory: dict[str, Any]) -> dict[str, Any]:
     """裁掉 embedding，只留模型看得懂的字段。"""
     view = {k: memory[k] for k in PUBLIC_FIELDS if k in memory}
-    for key in ("similarity", "effective_importance"):
+    for key in (
+        "similarity",
+        "effective_importance",
+        "vector_similarity",
+        "lexical_similarity",
+        "lexical_fallback",
+    ):
         if key in memory:
             view[key] = memory[key]
     return view
@@ -349,17 +361,25 @@ class MemoryDB:
         self._table = self._db.get_table(
             "memories", table_content, 2, self._migrate_memories_v2
         )
-        #: 向量副表：float32 BLOB，主表 embedding 列留空。
+        #: 向量副表：float32 BLOB，model 列是模型标识的唯一权威来源。
         self._vectors_table = self._db.get_table(
             "memory_vectors",
             "id INTEGER PRIMARY KEY, model TEXT DEFAULT '', dim INTEGER DEFAULT 0,"
             " vec BLOB",
             1,
         )
+        #: 向量重建断点：每个模型各记一个最后处理到的行 id，重启后接着跑。
+        self._rebuild_state_table = self._db.get_table(
+            "memory_rebuild_state",
+            "model TEXT PRIMARY KEY, cursor INTEGER NOT NULL DEFAULT 0,"
+            " updated_at REAL NOT NULL DEFAULT 0",
+            1,
+        )
         #: 解析过的向量缓存：id → 向量，超出上限按最久未用淘汰。
         self._vectors: OrderedDict[int, Any] = OrderedDict()
         self._ensure_indexes()
         self._migrate_vectors()
+        self._sync_embedding_models()
         self._ensure_fts()
         self._tune_connection()
 
@@ -489,19 +509,30 @@ class MemoryDB:
         res = table.select("dim", {"id": int(mem_id)})
         return int(res[0][0] or 0) if res else 0
 
-    def _has_trusted_vector(
-        self, mem_id: int, meta: dict[str, Any], model: str
-    ) -> bool:
-        """这条记忆是否已有一个可信的同模型向量。"""
-        if self._vector_len(mem_id) <= 0:
-            return False
-        tagged = str(meta.get(EMBEDDING_MODEL_KEY) or "") or self._vector_model(mem_id)
-        return tagged == model
-
     def _vector_model(self, mem_id: int) -> str:
         """这条向量是由哪个模型生成的；没记录时返回空串。"""
         res = self._vectors_table.select("model", {"id": int(mem_id)})
         return str(res[0][0] or "") if res else ""
+
+    def _vector_meta_map(self) -> dict[int, tuple[str, int]]:
+        """一次性读出全部向量的 (模型, 维度)，筛选不必逐行查库或解 JSON。"""
+        rows = self._vectors_table.select_all("id, model, dim")
+        return {int(row[0]): (str(row[1] or ""), int(row[2] or 0)) for row in rows}
+
+    def _has_trusted_vector(self, mem_id: int, model: str) -> bool:
+        """这条记忆是否已有一个可信的同模型向量。"""
+        return self.is_vector_trusted(mem_id, model)
+
+    def is_vector_trusted(self, mem_id: int, model_id: str) -> bool:
+        """单条查询：它的向量是否可直接参与当前模型的检索。"""
+        res = self._vectors_table.select("model, dim", {"id": int(mem_id)})
+        if not res:
+            return False
+        return int(res[0][1] or 0) > 0 and str(res[0][0] or "") == str(model_id or "")
+
+    def vector_model(self, mem_id: int) -> str:
+        """公开给管理端/补算用的当前向量模型标识。"""
+        return self._vector_model(int(mem_id))
 
     def _write_vector(self, mem_id: int, vector: Any, model: str = "") -> None:
         """写一条向量到副表（整块覆盖）。行不存在时先建。"""
@@ -528,7 +559,7 @@ class MemoryDB:
         """
         try:
             with self._db.get_exist_table("memories").get_cursor() as cursor:
-                cursor.execute("SELECT id, embedding FROM memories")
+                cursor.execute("SELECT id, embedding, metadata FROM memories")
                 pending = [row for row in cursor.cursor.fetchall() if row[1]]
         except Exception as exc:
             log.warning(f"检查待迁移向量失败：{exc}")
@@ -538,11 +569,20 @@ class MemoryDB:
         migrated = 0
         # 整批一个事务：逐条 select+update 会让 997 行拖到十几秒。
         with self._db.get_exist_table("memory_vectors").get_cursor() as cursor:
-            for mem_id, raw in pending:
+            for mem_id, raw, raw_meta in pending:
                 try:
                     values = json.loads(raw)
                 except (TypeError, ValueError):
                     values = []
+                try:
+                    meta = json.loads(raw_meta) if raw_meta else {}
+                except (TypeError, ValueError):
+                    meta = {}
+                model = str(
+                    meta.get(_LEGACY_EMBEDDING_MODEL_KEY) or ""
+                    if isinstance(meta, dict)
+                    else ""
+                )
                 if np is not None:
                     packed = np.asarray(values or [], dtype=np.float32).tobytes()
                 else:
@@ -550,8 +590,9 @@ class MemoryDB:
                         "f", [float(v) for v in values or []]
                     ).tobytes()
                 cursor.execute(
-                    "INSERT OR REPLACE INTO memory_vectors (id, dim, vec) VALUES (?, ?, ?)",
-                    (int(mem_id), len(values or []), packed),
+                    "INSERT OR REPLACE INTO memory_vectors (id, model, dim, vec)"
+                    " VALUES (?, ?, ?, ?)",
+                    (int(mem_id), model, len(values or []), packed),
                 )
                 migrated += 1
         with self._db.get_exist_table("memories").get_cursor() as cursor:
@@ -560,6 +601,62 @@ class MemoryDB:
             log.info(f"已把 {migrated} 条记忆向量迁到 memory_vectors（float32 BLOB）")
             self._vacuum_once()
             self._vectors.clear()
+
+    def _sync_embedding_models(self) -> None:
+        """把旧数据 metadata.embedding_model 搬到 memory_vectors.model 并清掉。
+
+        ``memory_vectors.model`` 是独立列（也是唯一权威来源）：检索过滤与重建
+        扫描都不再解析 metadata JSON。迁移幂等，老库启动时自动完成。
+        """
+        try:
+            with self._db.get_exist_table("memories").get_cursor() as cursor:
+                cursor.execute("SELECT id, metadata FROM memories")
+                rows = cursor.cursor.fetchall()
+            if not rows:
+                return
+            moved = 0
+            vector_models = {
+                int(mem_id): str(model or "")
+                for mem_id, model in self._vectors_table.select_all("id, model")
+            }
+            updates: list[tuple[str, int]] = []
+            vector_updates: list[tuple[str, int]] = []
+            for mem_id, raw_meta in rows:
+                if not raw_meta:
+                    continue
+                try:
+                    meta = json.loads(raw_meta)
+                except (TypeError, ValueError):
+                    continue
+                if (
+                    not isinstance(meta, dict)
+                    or _LEGACY_EMBEDDING_MODEL_KEY not in meta
+                ):
+                    continue
+                model = str(meta.pop(_LEGACY_EMBEDDING_MODEL_KEY) or "")
+                updates.append((json.dumps(meta, ensure_ascii=False), int(mem_id)))
+                if (
+                    model
+                    and int(mem_id) in vector_models
+                    and not vector_models[int(mem_id)]
+                ):
+                    vector_updates.append((model, int(mem_id)))
+                    vector_models[int(mem_id)] = model
+                moved += 1
+            if not updates:
+                return
+            with self._db.transaction() as cursor:
+                cursor.executemany(
+                    "UPDATE memories SET metadata = ? WHERE id = ?", updates
+                )
+                if vector_updates:
+                    cursor.executemany(
+                        "UPDATE memory_vectors SET model = ? WHERE id = ?",
+                        vector_updates,
+                    )
+            log.info(f"已把 {moved} 条记忆的模型标识迁到 memory_vectors.model")
+        except Exception as exc:
+            log.warning(f"迁移记忆模型标识失败（不影响检索）：{exc}")
 
     def _vacuum_once(self) -> None:
         """迁移后回收空闲页：22 MB 的库实测能落到 4.5 MB。
@@ -599,6 +696,10 @@ class MemoryDB:
                     "CREATE INDEX IF NOT EXISTS idx_memories_importance "
                     "ON memories(importance)"
                 )
+                cursor.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_memory_vectors_model "
+                    "ON memory_vectors(model)"
+                )
         except Exception as exc:
             log.warning(f"记忆索引创建失败：{exc}")
 
@@ -631,6 +732,7 @@ class MemoryDB:
             "metadata": json.loads(row[5]) if row[5] else {},
             "created_at": float(row[6]),
             "last_accessed": float(row[7]),
+            "embedding_model": self._vector_model(mem_id),
         }
 
     def add_memory(
@@ -645,9 +747,14 @@ class MemoryDB:
         subject: str = "",
         emotion: float = 0.0,
         valid_until: float = 0.0,
+        embedding_model: str = "",
     ) -> dict[str, Any]:
         if metadata is None:
             metadata = {}
+        metadata = dict(metadata)
+        # 兼容老调用方把模型写在 metadata 里；真正落库的是 memory_vectors.model。
+        legacy_model = str(metadata.pop(_LEGACY_EMBEDDING_MODEL_KEY, "") or "")
+        incoming_model = str(embedding_model or legacy_model or "")
         if valid_until:
             metadata = {**metadata, VALID_UNTIL_KEY: float(valid_until)}
         if decay_rate is None:
@@ -682,7 +789,6 @@ class MemoryDB:
 
             if candidate is None:
                 meta_text = json.dumps(metadata, ensure_ascii=False)
-                model = str(metadata.get(EMBEDDING_MODEL_KEY) or "")
                 # 主表、向量副表、FTS 必须在同一事务里；lastrowid 直接拿到
                 # 新 id，不再按内容反查（并发写同内容会串行到别的行）。
                 with self._db.transaction() as cursor:
@@ -701,7 +807,7 @@ class MemoryDB:
                         ),
                     )
                     new_id = int(cursor.lastrowid)
-                    self._write_vector_tx(cursor, new_id, embedding, model)
+                    self._write_vector_tx(cursor, new_id, embedding, incoming_model)
                     self._write_fts_tx(cursor, new_id, content)
                 cache = getattr(self, "_vectors", None)
                 if cache is not None:
@@ -728,7 +834,6 @@ class MemoryDB:
             if merge_strategy == "skip":
                 return self._row_to_dict(row)
             elif merge_strategy == "replace":
-                model = str(metadata.get(EMBEDDING_MODEL_KEY) or "")
                 with self._db.transaction() as cursor:
                     cursor.execute(
                         "UPDATE memories SET content = ?, embedding = '',"
@@ -743,7 +848,7 @@ class MemoryDB:
                             mid,
                         ),
                     )
-                    self._write_vector_tx(cursor, mid, embedding, model)
+                    self._write_vector_tx(cursor, mid, embedding, incoming_model)
                     self._write_fts_tx(cursor, mid, content)
                 cache = getattr(self, "_vectors", None)
                 if cache is not None:
@@ -756,10 +861,12 @@ class MemoryDB:
                 else:
                     merged_content = existing_content
 
-                if importance > existing_importance:
+                if embedding and importance > existing_importance:
                     merged_embedding = list(embedding)
+                    merged_model = incoming_model
                 else:
                     merged_embedding = list(existing_emb)
+                    merged_model = self._vector_model(mid)
 
                 merged_importance = max(existing_importance, importance)
                 merged_meta = {**existing_meta, **(metadata or {})}
@@ -773,7 +880,7 @@ class MemoryDB:
                     absorbed.append(content)
                     merged_meta["absorbed"] = absorbed[-10:]
 
-                model = str(merged_meta.get(EMBEDDING_MODEL_KEY) or "")
+                model = merged_model
                 with self._db.transaction() as cursor:
                     cursor.execute(
                         "UPDATE memories SET content = ?, embedding = '',"
@@ -830,6 +937,7 @@ class MemoryDB:
         now = _now()
         with _lock:
             rows = self._table.select_all()
+            vector_meta = self._vector_meta_map() if model_id is not None else {}
 
         # 先按元数据筛掉不要的行，再解析 embedding：解析 JSON 向量是全表扫描里
         # 最贵的一步（997 行实测 0.35s，约占七成），为用不上的行付这笔钱没意义。
@@ -861,10 +969,8 @@ class MemoryDB:
                 # 过期的事实留着只会让她说错话，不删但要退出检索。
                 continue
             if model_id is not None:
-                tagged = str(meta.get(EMBEDDING_MODEL_KEY) or "")
-                if not tagged:
-                    tagged = self._vector_model(mem["id"])
-                if tagged != model_id:
+                row_model, row_dim = vector_meta.get(mem["id"], ("", 0))
+                if row_dim <= 0 or row_model != model_id:
                     continue
             survivors.append(mem)
             legacy_vectors.append(row[2] or "")
@@ -1000,6 +1106,25 @@ class MemoryDB:
             subject=subject,
             include_self=include_self,
         )
+        fallback_ids: set[int] = set()
+        if embedding_model:
+            # 换模型/缺向量的行不参与向量打分，但内容还在：用 LIKE 语义的字面
+            # 兜底把它们捞回来，固定基础分并打标，不与余弦值直接混比。
+            fallback_rows = self.query_lexical_fallback(
+                query,
+                embedding_model,
+                top_k=candidate_limit,
+                apply_decay=apply_decay,
+                chat_id=chat_id,
+                subject=subject,
+                include_self=include_self,
+            )
+            fallback_ids = {row["id"] for row in fallback_rows}
+            for row in lexical_rows:
+                if row["id"] in fallback_ids:
+                    row["lexical_fallback"] = True
+            known = {row["id"] for row in lexical_rows}
+            lexical_rows.extend(row for row in fallback_rows if row["id"] not in known)
         if not lexical_rows:
             return vector_rows[:top_k]
         if not vector_rows:
@@ -1024,6 +1149,8 @@ class MemoryDB:
             row["similarity"] = fused
             row["vector_similarity"] = vector_scores.get(mem_id, 0.0)
             row["lexical_similarity"] = lexical_scores.get(mem_id, 0.0)
+            if mem_id in fallback_ids:
+                row["lexical_fallback"] = True
             results.append(row)
         results.sort(
             key=lambda mem: mem["similarity"] * (1.0 + mem["effective_importance"]),
@@ -1090,40 +1217,95 @@ class MemoryDB:
                 effective = mem["importance"]
             mem["similarity"] = similarity
             mem["effective_importance"] = effective
+            mem["lexical_fallback"] = True
             scored.append((similarity * (1.0 + effective), mem))
 
         scored.sort(key=lambda t: t[0], reverse=True)
         return [m for _, m in scored[:top_k]]
 
+    def query_lexical_fallback(
+        self,
+        query: str,
+        current_model: str,
+        top_k: int = 5,
+        apply_decay: bool = True,
+        chat_id: str | None = None,
+        subject: str | None = None,
+        include_self: bool = True,
+    ) -> list[dict[str, Any]]:
+        """重建窗口内的词法兜底：只捞向量不可信的行。
+
+        用内容子串匹配（等价于 ``LIKE '%kw%'``），不用 FTS MATCH 专属语法，
+        2 字中文关键词也能命中。命中给固定基础分 ``LEXICAL_FALLBACK_SIMILARITY``
+        并标 ``lexical_fallback=True``，与向量轨各自归一、不直接比余弦值。
+        """
+        current = str(current_model or "")
+        if not current:
+            return []
+        top_k = max(1, min(int(top_k), 20))
+        tokens = _query_tokens(query)
+        if not tokens:
+            return []
+        scope = str(chat_id) if chat_id is not None else None
+        who = str(subject) if subject is not None else None
+        now = _now()
+        with _lock:
+            rows = self._table.select_all()
+            vector_meta = self._vector_meta_map()
+        scored: list[tuple[float, dict[str, Any]]] = []
+        for row in rows:
+            mem = _row_without_embedding(row)
+            row_model, row_dim = vector_meta.get(mem["id"], ("", 0))
+            if row_dim > 0 and row_model == current:
+                continue
+            if not _passes_scope(mem, scope, who, now, include_self):
+                continue
+            content = str(mem["content"] or "").lower()
+            if not content or not any(token in content for token in tokens):
+                continue
+            if apply_decay:
+                age = now - mem["created_at"]
+                effective = mem["importance"] * math.exp(-mem["decay_rate"] * age)
+            else:
+                effective = mem["importance"]
+            mem["similarity"] = LEXICAL_FALLBACK_SIMILARITY
+            mem["effective_importance"] = effective
+            mem["lexical_fallback"] = True
+            scored.append((LEXICAL_FALLBACK_SIMILARITY * (1.0 + effective), mem))
+        scored.sort(key=lambda t: t[0], reverse=True)
+        return [m for _, m in scored[:top_k]]
+
     def vectors_needing_rebuild(
-        self, model_id: str, limit: int = 100
+        self, model_id: str, limit: int = 100, after_id: int = 0
     ) -> list[dict[str, Any]]:
         """找出向量不可信的行：没有向量，或由别的模型生成的。
 
-        标识为空的历史数据一律算不可信——无法证明可比就当不可比，与检索时
-        的过滤口径一致。按「重要度高、最近被想起」优先排序：先修最常用的。
+        模型标识只在 ``memory_vectors.model`` 这一列里读，不再解析 metadata
+        JSON。标识为空的历史数据一律算不可信——无法证明可比就当不可比。
+        ``after_id`` 用于断点续跑；按「重要度高、最近被想起」优先排序。
         """
         limit = max(1, int(limit))
         wanted = str(model_id or "")
+        cursor = max(0, int(after_id or 0))
         with _lock:
-            rows = self._table.select_all(
-                "id, content, importance, last_accessed, metadata"
-            )
+            rows = self._table.select_all("id, content, importance, last_accessed")
+            vector_meta = self._vector_meta_map()
         pending: list[tuple[float, float, dict[str, Any]]] = []
         for row in rows:
-            meta = json.loads(row[4]) if row[4] else {}
             mem_id = int(row[0])
-            if wanted and self._has_trusted_vector(mem_id, meta, wanted):
+            if cursor and mem_id <= cursor:
+                continue
+            row_model, row_dim = vector_meta.get(mem_id, ("", 0))
+            if wanted and row_dim > 0 and row_model == wanted:
                 continue
             pending.append(
                 (
                     float(row[2]),
                     float(row[3] or 0.0),
                     {
-                        "id": int(row[0]),
+                        "id": mem_id,
                         "content": row[1],
-                        "model": str(meta.get(EMBEDDING_MODEL_KEY) or ""),
-                        "metadata": meta,
+                        "model": row_model,
                     },
                 )
             )
@@ -1134,14 +1316,39 @@ class MemoryDB:
         """待补向量的条数，口径与 ``vectors_needing_rebuild`` 一致。"""
         wanted = str(model_id or "")
         with _lock:
-            rows = self._table.select_all("id, metadata")
+            rows = self._table.select_all("id")
+            vector_meta = self._vector_meta_map()
         count = 0
         for row in rows:
-            meta = json.loads(row[1]) if row[1] else {}
-            if wanted and self._has_trusted_vector(int(row[0]), meta, wanted):
+            row_model, row_dim = vector_meta.get(int(row[0]), ("", 0))
+            if wanted and row_dim > 0 and row_model == wanted:
                 continue
             count += 1
         return count
+
+    def get_rebuild_cursor(self, model_id: str) -> int:
+        """该模型上次重建处理到的行 id；没有记录返回 0。"""
+        res = self._rebuild_state_table.select("cursor", {"model": str(model_id or "")})
+        return int(res[0][0] or 0) if res else 0
+
+    def set_rebuild_cursor(self, model_id: str, cursor: int) -> None:
+        """持久化重建断点，进程重启后从断点继续。"""
+        key = str(model_id or "")
+        with _lock:
+            exists = self._rebuild_state_table.select("model", {"model": key})
+            if exists:
+                self._rebuild_state_table.update(
+                    {"cursor": max(0, int(cursor)), "updated_at": _now()},
+                    {"model": key},
+                )
+            else:
+                self._rebuild_state_table.insert(
+                    {
+                        "model": key,
+                        "cursor": max(0, int(cursor)),
+                        "updated_at": _now(),
+                    }
+                )
 
     def update_embedding(
         self,
@@ -1152,24 +1359,17 @@ class MemoryDB:
     ) -> bool:
         """补一条记忆的向量。带上旧标识做乐观锁，避免并发重复计费。
 
-        补算是后台动作，不算「被想起」：不动 last_accessed。
+        模型标识落在 ``memory_vectors.model`` 独立列；补算是后台动作，
+        不算「被想起」：不动 last_accessed。
         """
         with _lock:
-            res = self._table.select("metadata", {"id": mem_id})
+            res = self._table.select("id", {"id": mem_id})
             if not res:
                 return False
-            meta = json.loads(res[0][0]) if res[0][0] else {}
-            tagged = str(meta.get(EMBEDDING_MODEL_KEY) or "")
-            if not tagged:
-                tagged = self._vector_model(int(mem_id))
-            if tagged != str(expected_model or ""):
+            current = self._vector_model(int(mem_id))
+            if current != str(expected_model or ""):
                 return False
-            meta[EMBEDDING_MODEL_KEY] = str(model_id)
             with self._db.transaction() as cursor:
-                cursor.execute(
-                    "UPDATE memories SET metadata = ? WHERE id = ?",
-                    (json.dumps(meta, ensure_ascii=False), int(mem_id)),
-                )
                 self._write_vector_tx(cursor, int(mem_id), vector, model_id)
             cache = getattr(self, "_vectors", None)
             if cache is not None:
@@ -1376,7 +1576,13 @@ class MemoryDB:
     def list_rows(self) -> list[dict[str, Any]]:
         """不带向量的全部行；管理端浏览用，不解析 embedding。"""
         rows = self._table.select_all()
-        return [_row_without_embedding(r) for r in rows]
+        models = self._vector_meta_map()
+        result = []
+        for row in rows:
+            item = _row_without_embedding(row)
+            item["embedding_model"] = models.get(item["id"], ("", 0))[0]
+            result.append(item)
+        return result
 
     def memories_by_date(self, date: str) -> list[dict[str, Any]]:
         """按自然日取记忆（日程生成用），不解析 embedding。"""

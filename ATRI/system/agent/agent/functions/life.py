@@ -20,6 +20,7 @@ class PlanFunctionCalling(FunctionCalling):
     function_name = "plan"
     scope = FunctionScope.CHAT
     returns_data = True
+    side_effect = True
     parallel_safe = False
     description = (
         "查看、填入或清空某一天的日程。默认今天，也可以用 date 安排几天后的日子。\n"
@@ -194,6 +195,7 @@ class WearFunctionCalling(FunctionCalling):
     function_name = "wear"
     scope = FunctionScope.CHAT
     returns_data = True
+    side_effect = True
     parallel_safe = False
     description = (
         "查看或更换你今天的穿搭。白天与晚上是两套：晚上是回家后的居家服/睡衣。"
@@ -249,6 +251,7 @@ class HomeFunctionCalling(FunctionCalling):
     function_name = "home"
     scope = FunctionScope.CHAT
     returns_data = True
+    side_effect = True
     parallel_safe = False
     description = (
         "查看或修改你的家。章节固定为位置、房间、周边、容器、习惯。\n"
@@ -307,6 +310,7 @@ class GoFunctionCalling(FunctionCalling):
     function_name = "go"
     scope = FunctionScope.CHAT
     returns_data = True
+    side_effect = True
     parallel_safe = False
     description = (
         "现在就出发去某个地方。会截断当前安排，插入一段路程与目的地的停留；"

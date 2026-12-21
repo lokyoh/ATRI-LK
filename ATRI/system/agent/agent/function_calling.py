@@ -131,6 +131,13 @@ class FunctionCalling:
     结果不进入下一轮上下文。默认 ``True``：忘记声明时行为退化为「安全但慢」，
     而不是把真实结果悄悄丢掉。
     """
+    side_effect: ClassVar[bool] = False
+    """调用是否会修改状态或产生外部副作用。
+
+    ``returns_data=False`` 的工具自动视为副作用；``returns_data=True`` 但会
+    改状态的工具（如 ``plan`` / ``wear`` / ``home`` / ``go``）必须显式声明
+    本字段，才能被 ``max_side_effects_per_turn`` 计数与拦截。
+    """
     parallel_safe: ClassVar[bool] = True
     """同一轮里能否与其他数据调用并发执行。
 
@@ -189,22 +196,99 @@ class FunctionCallingManager:
     _alias_warned: ClassVar[set[str]] = set()
 
     @classmethod
-    def register(cls, func: type[FunctionCalling]):
-        cls.function_calling[func.function_name] = func
+    def _name_conflicts(
+        cls,
+        func: type[FunctionCalling],
+        *,
+        replacing: str = "",
+    ) -> list[str]:
+        """列出与已注册工具冲突的名字；允许替换自身规范名时跳过它。"""
+        name = str(func.function_name or "").strip()
+        if not name:
+            raise ValueError("功能缺少 function_name")
         aliases = {
             str(alias).strip()
             for alias in (getattr(func, "aliases", ()) or ())
-            if str(alias).strip()
+            if str(alias).strip() and str(alias).strip() != name
         }
-        # 同名类重新注册时，清掉已经不再声明的旧别名，避免指向过期实现。
-        for alias, canonical in list(cls.alias_index.items()):
-            if canonical == func.function_name and alias not in aliases:
+        conflicts: list[str] = []
+        if name != replacing and name in cls.function_calling:
+            conflicts.append(f"功能名 {name}")
+        name_target = cls.alias_index.get(name)
+        if name_target and name_target != replacing and name_target != name:
+            conflicts.append(f"别名 {name}（属于 {name_target}）")
+        for alias in sorted(aliases):
+            if alias != replacing and alias in cls.function_calling:
+                conflicts.append(f"功能名 {alias}")
+            target = cls.alias_index.get(alias)
+            if target and target != name and target != replacing:
+                conflicts.append(f"别名 {alias}（属于 {target}）")
+        return conflicts
+
+    @classmethod
+    def snapshot(cls, name: str) -> dict:
+        """保存某个功能的当前定义与别名，供注册失败时恢复。"""
+        canonical = cls.resolve_name(name)
+        return {
+            "name": canonical,
+            "func": cls.function_calling.get(canonical),
+            "aliases": {
+                alias: target
+                for alias, target in cls.alias_index.items()
+                if target == canonical
+            },
+        }
+
+    @classmethod
+    def restore(cls, snapshot: dict):
+        """恢复到 ``snapshot`` 记录的定义；不存在时保持未注册。"""
+        canonical = str(snapshot.get("name") or "")
+        if not canonical:
+            return
+        cls.function_calling.pop(canonical, None)
+        for alias, target in list(cls.alias_index.items()):
+            if target == canonical:
                 cls.alias_index.pop(alias, None)
-        for alias in aliases:
-            if alias != func.function_name:
-                cls.alias_index[alias] = func.function_name
-        if getattr(func, "essential", False):
-            cls.purge_essential_disables()
+        func = snapshot.get("func")
+        if func is not None:
+            cls.function_calling[canonical] = func
+        for alias, target in (snapshot.get("aliases") or {}).items():
+            cls.alias_index[alias] = target
+
+    @classmethod
+    def register(cls, func: type[FunctionCalling], *, replace: bool = False):
+        name = str(func.function_name or "").strip()
+        existing = cls.function_calling.get(name)
+        conflicts = cls._name_conflicts(
+            func, replacing=name if replace and existing is not None else ""
+        )
+        if conflicts:
+            raise ValueError(
+                f"功能 {name or '?'} 与已注册工具冲突：{'、'.join(conflicts)}"
+            )
+        snapshot = cls.snapshot(name) if existing is not None else None
+        try:
+            cls.function_calling[name] = func
+            aliases = {
+                str(alias).strip()
+                for alias in (getattr(func, "aliases", ()) or ())
+                if str(alias).strip()
+            }
+            # 同名类重新注册时，清掉已经不再声明的旧别名，避免指向过期实现。
+            for alias, canonical in list(cls.alias_index.items()):
+                if canonical == name and alias not in aliases:
+                    cls.alias_index.pop(alias, None)
+            for alias in aliases:
+                if alias != name:
+                    cls.alias_index[alias] = name
+            if getattr(func, "essential", False):
+                cls.purge_essential_disables()
+        except Exception:
+            if snapshot is not None:
+                cls.restore(snapshot)
+            else:
+                cls.unregister(name)
+            raise
 
     @classmethod
     def clear_all(cls):

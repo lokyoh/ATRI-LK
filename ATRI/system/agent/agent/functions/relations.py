@@ -257,6 +257,7 @@ class UserAliasFunctionCalling(FunctionCalling):
     aliases = ("user_alias",)
     scope = FunctionScope.CHAT
     # 整行读改写 USERDATA，并发会互相覆盖。
+    side_effect = True
     parallel_safe = False
     description = (
         "记下或忘掉一个人的别名（外号、习惯称呼）。\n"
@@ -313,6 +314,7 @@ class UserProfileGetFunctionCalling(FunctionCalling):
     aliases = ("user_profile",)
     scope = FunctionScope.CHAT
     # 整行读改写 USERDATA，且会调模型，并发会互相覆盖。
+    side_effect = True
     parallel_safe = False
     description = "获取或修改指定用户的用户画像。用户画像是用于存储用户的个性化信息和偏好设置的文本数据，它可以包含用户的兴趣、行为模式、偏好设置等信息，用于在与用户交互时提供更个性化的体验。同时也可以用于存储你对用户的看法和评价，可以多次调用"
     args: ClassVar = [

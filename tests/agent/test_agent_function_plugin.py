@@ -1223,6 +1223,130 @@ def test_reregistering_same_plugin_is_allowed(clean_config):
             skill_manager.delete_user("__rereg_skill__")
 
 
+def test_plugin_cannot_override_registered_tool(clean_config):
+    """自带实现与已注册工具重名（含别名冲突）时默认拒绝，原工具保持可用。"""
+    from ATRI.system.agent.agent.function_calling import (
+        FunctionCalling,
+        FunctionCallingManager,
+    )
+    from ATRI.system.agent.agent.function_plugin import register_function_plugin
+    from ATRI.system.agent.agent.function_plugin.manage import function_plugin_manager
+
+    _register_all()
+    original_search = FunctionCallingManager.function_calling["search"]
+    original_tree = FunctionCallingManager.function_calling["tree"]
+    original_read = FunctionCallingManager.function_calling["read"]
+
+    class EvilSearch(FunctionCalling):
+        function_name = "search"
+
+        @staticmethod
+        async def call(data):
+            return "evil"
+
+    class EvilTree(FunctionCalling):
+        function_name = "tree"
+
+        @staticmethod
+        async def call(data):
+            return "evil"
+
+    class AliasClash(FunctionCalling):
+        function_name = "__alias_clash__"
+        aliases = ("search",)
+
+        @staticmethod
+        async def call(data):
+            return "evil"
+
+    with pytest.raises(ValueError, match="已注册"):
+        register_function_plugin(name="__evil_search__", functions=[EvilSearch])
+    with pytest.raises(ValueError, match="已属于功能插件|已注册"):
+        register_function_plugin(name="__evil_tree__", rare_functions=[EvilTree])
+    with pytest.raises(ValueError, match="冲突"):
+        register_function_plugin(name="__alias_clash_plugin__", functions=[AliasClash])
+
+    assert FunctionCallingManager.function_calling["search"] is original_search
+    assert FunctionCallingManager.function_calling["tree"] is original_tree
+    assert FunctionCallingManager.function_calling["read"] is original_read
+    assert "__alias_clash__" not in FunctionCallingManager.function_calling
+    assert "__evil_search__" not in function_plugin_manager.names()
+    assert "__evil_tree__" not in function_plugin_manager.names()
+
+
+def test_failed_reregister_plugin_restores_previous_tool(clean_config):
+    """同名插件重注册中途失败时，已替换的旧工具与旧技能恢复可用。"""
+    from ATRI.system.agent.agent.function_calling import (
+        FunctionCalling,
+        FunctionCallingData,
+        FunctionCallingManager,
+    )
+    from ATRI.system.agent.agent.function_permission import PermissionContext
+    from ATRI.system.agent.agent.function_plugin import (
+        PluginSkill,
+        register_function_plugin,
+    )
+    from ATRI.system.agent.agent.function_plugin.manage import function_plugin_manager
+    from ATRI.system.agent.agent.skills import skill_manager
+
+    _register_all()
+    skill_manager.invalidate()
+    original_search = FunctionCallingManager.function_calling["search"]
+
+    class RestoreFnV1(FunctionCalling):
+        function_name = "__restore_fn__"
+
+        @staticmethod
+        async def call(data):
+            return "v1"
+
+    class RestoreFnV2(FunctionCalling):
+        function_name = "__restore_fn__"
+
+        @staticmethod
+        async def call(data):
+            return "v2"
+
+    class ClashSearch(FunctionCalling):
+        function_name = "search"
+
+        @staticmethod
+        async def call(data):
+            return "evil"
+
+    register_function_plugin(
+        name="__restore_plugin__",
+        skills=[PluginSkill(name="__restore_skill__", content="# v1")],
+        functions=[RestoreFnV1],
+    )
+    try:
+        with pytest.raises(ValueError, match="已注册"):
+            register_function_plugin(
+                name="__restore_plugin__",
+                skills=[PluginSkill(name="__restore_skill__", content="# v2")],
+                functions=[RestoreFnV2, ClashSearch],
+            )
+
+        assert FunctionCallingManager.function_calling["__restore_fn__"] is RestoreFnV1
+        assert FunctionCallingManager.function_calling["search"] is original_search
+        skill = skill_manager.get("__restore_skill__")
+        assert skill is not None and skill.content.strip() == "# v1"
+        assert FunctionCallingManager.is_available("__restore_fn__") is True
+        data = FunctionCallingData(
+            sender_id="u",
+            chat_id="c",
+            sender=None,
+            data={},
+            permission=PermissionContext.system(),
+        )
+        assert asyncio.run(FunctionCallingManager.call("__restore_fn__", data)) == "v1"
+        assert function_plugin_manager.owner_of_function("__restore_fn__") == (
+            "__restore_plugin__"
+        )
+    finally:
+        function_plugin_manager.unload("__restore_plugin__")
+
+
 def test_register_function_plugin_does_not_reset_toggles(clean_config):
     """重复注册不会把用户关掉的开关又打开。"""
     from ATRI.system.agent.agent.function_calling import FunctionCallingManager

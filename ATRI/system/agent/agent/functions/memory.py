@@ -243,6 +243,7 @@ class AccessMemoryFunctionCalling(FunctionCalling):
     function_name = "reinforce"
     aliases = ("access_memory",)
     scope = FunctionScope.CHAT
+    side_effect = True
     description = "采用并强化一条已经检索到的长期记忆。只能采用检索结果中的记忆，并自行决定强化值。"
     args: ClassVar = [
         FunctionCallingArg(

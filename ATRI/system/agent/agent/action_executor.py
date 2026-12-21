@@ -111,6 +111,7 @@ class _Prepared:
     action: str
     returns_data: bool
     parallel_safe: bool
+    side_effect: bool = False
     target: str = ""
 
 
@@ -208,21 +209,29 @@ class ActionExecutor:
             assert item is not None
             prepared.append(item)
 
-        side_calls = [item for item in prepared if not item.returns_data]
-        data_calls = [item for item in prepared if item.returns_data]
+        # ---- 副作用配额：在分发前按模型输出顺序统一扣除 ----
+        # ``returns_data=False`` 与显式声明 ``side_effect=True`` 的调用都计数；
+        # 后者可能走数据 lane 回填结果，但同样会改状态，不能让单轮刷调用。
+        allowed: list[_Prepared] = []
+        for item in prepared:
+            if item.side_effect:
+                if self._side_total >= self.max_side_effects:
+                    feedback_by_index.setdefault(item.index, []).append(
+                        f"本轮调用次数过多，已忽略 {item.name}"
+                    )
+                    keep_thinking = True
+                    continue
+                self._side_total += 1
+            allowed.append(item)
+
+        side_calls = [item for item in allowed if not item.returns_data]
+        data_calls = [item for item in allowed if item.returns_data]
         serial_data = [item for item in data_calls if not item.parallel_safe]
         parallel_data = [item for item in data_calls if item.parallel_safe]
+        started = sum(1 for item in allowed if item.side_effect)
 
         # ---- 副作用：按模型输出顺序执行 / 入队 ----
-        started = 0
         for item in side_calls:
-            if self._side_total >= self.max_side_effects:
-                feedback_by_index.setdefault(item.index, []).append(
-                    f"本轮调用次数过多，已忽略 {item.name}"
-                )
-                continue
-            self._side_total += 1
-            started += 1
             result = await self._run_side(item)
             results.append(result)
             text = self._describe(item, result)
@@ -343,6 +352,7 @@ class ActionExecutor:
                 return None, [f"功能 {name} 当前不可用：{reason}"]
 
         returns_data = bool(getattr(func, "returns_data", True))
+        side_effect = bool(getattr(func, "side_effect", False))
         # say_exact 也是副作用：逐字发送，不经过 Chat 渲染
         if name in EXACT_FUNCTIONS:
             returns_data = False
@@ -358,10 +368,14 @@ class ActionExecutor:
             target_func = FunctionCallingManager.function_calling.get(target)
             if target_func is not None and FunctionCallingManager.is_rare(target):
                 returns_data = bool(getattr(target_func, "returns_data", True))
+                side_effect = bool(getattr(target_func, "side_effect", False))
                 parallel_safe = bool(getattr(target_func, "parallel_safe", True))
             else:
                 returns_data = True
+                side_effect = False
                 parallel_safe = True
+        if not returns_data:
+            side_effect = True
 
         return (
             _Prepared(
@@ -373,6 +387,7 @@ class ActionExecutor:
                 action=action,
                 returns_data=returns_data,
                 parallel_safe=parallel_safe,
+                side_effect=side_effect,
                 target=target,
             ),
             [],

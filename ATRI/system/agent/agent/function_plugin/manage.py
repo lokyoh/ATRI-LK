@@ -33,10 +33,19 @@ class FunctionPluginManager:
         from ..function_calling import FunctionCallingManager
         from ..skills import skill_manager
 
+        existing_plugin = self._plugins.get(plugin.name)
+        existing_owned = (
+            set(existing_plugin.bundled_function_names) if existing_plugin else set()
+        )
+        skill_snapshots: dict[str, object] = {}
         written_skills: list[str] = []
+        function_snapshots: dict[str, dict] = {}
         registered_functions: list[str] = []
         try:
             for item in bundled_skills:
+                skill_snapshots.setdefault(
+                    item.name, skill_manager.snapshot_virtual(item.name)
+                )
                 skill_manager.put_virtual(
                     item.name,
                     item.description,
@@ -49,17 +58,35 @@ class FunctionPluginManager:
                 )
                 written_skills.append(item.name)
             for cls in bundled_functions:
-                FunctionCallingManager.register(cls)
-                registered_functions.append(resolve_function_name(cls))
+                func_name = resolve_function_name(cls)
+                existing = FunctionCallingManager.function_calling.get(func_name)
+                if existing is not None and func_name not in existing_owned:
+                    owner = self.owner_of_function(func_name)
+                    suffix = f"（属于功能插件 {owner}）" if owner else ""
+                    raise ValueError(
+                        f"功能 {func_name} 已注册{suffix}，不能覆盖已有工具"
+                    )
+                replace = existing is not None
+                if replace:
+                    function_snapshots.setdefault(
+                        func_name, FunctionCallingManager.snapshot(func_name)
+                    )
+                FunctionCallingManager.register(cls, replace=replace)
+                registered_functions.append(func_name)
             stored = plugin.normalized()
             stored.enabled = self.is_manually_enabled(plugin.name)
             self._plugins[plugin.name] = stored
             self._sources[plugin.name] = plugin.model_copy(deep=True)
         except Exception:
-            for func_name in registered_functions:
-                FunctionCallingManager.unregister(func_name)
-            for skill_name in written_skills:
-                skill_manager.drop_virtual(skill_name)
+            for func_name in reversed(list(dict.fromkeys(registered_functions))):
+                if func_name in function_snapshots:
+                    FunctionCallingManager.restore(function_snapshots[func_name])
+                else:
+                    FunctionCallingManager.unregister(func_name)
+            for skill_name in reversed(list(dict.fromkeys(written_skills))):
+                skill_manager.restore_virtual(
+                    skill_name, skill_snapshots.get(skill_name)
+                )
             raise
 
         log.debug(
@@ -91,7 +118,7 @@ class FunctionPluginManager:
         return self._plugins.pop(name, None) is not None
 
     def reload(self, name: str) -> FunctionPlugin | None:
-        """重载：先撤回旧成员，再用插件自己保存的原始声明重新注册。
+        """重载：用插件自己保存的原始声明重新注册，失败时保留旧成员。
 
         返回重载后的插件；插件未注册时返回 None。
         """
@@ -99,7 +126,6 @@ class FunctionPluginManager:
             return None
         stored = self._plugins[name]
         source = self._sources.get(name) or stored
-        self._plugins.pop(name, None)
         try:
             return self.register(source)
         except Exception:

@@ -15,6 +15,7 @@ class ScheduleTaskFunctionCalling(FunctionCalling):
     function_name = "remind"
     aliases = ("schedule_task",)
     scope = FunctionScope.CHAT
+    side_effect = True
     description = (
         "给自己安排一个定时任务：到点时会**重新唤起你自己的思考**，"
         "由那一刻的你来决定说什么。\n"
@@ -139,6 +140,7 @@ class CancelTaskFunctionCalling(FunctionCalling):
     function_name = "untask"
     aliases = ("cancel_task",)
     scope = FunctionScope.CHAT
+    side_effect = True
     description = "取消一个自己安排的定时任务。任务 id 可先用 tasks 查看。"
     args: ClassVar[list[FunctionCallingArg]] = [
         FunctionCallingArg(name="task_id", _type="str", description="要取消的任务 id")

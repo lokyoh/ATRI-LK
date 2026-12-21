@@ -93,6 +93,20 @@ class SkillManager:
             self._drop_from_toggles(name)
         return removed
 
+    def snapshot_virtual(self, name: str) -> Skill | None:
+        """保存同名内存技能的原始副本；不存在时返回 None。"""
+        skill = self._virtual.get(name)
+        return skill.model_copy(deep=True) if skill is not None else None
+
+    def restore_virtual(self, name: str, snapshot: Skill | None) -> None:
+        """恢复到注册前的内存技能状态；None 表示原先不存在。"""
+        if snapshot is None:
+            if name in self._virtual:
+                self.drop_virtual(name)
+            return
+        self._virtual[name] = snapshot.model_copy(deep=True)
+        self._touch()
+
     def clear_virtual(self):
         """清空全部内存技能（连同开关记录）。"""
         for name in list(self._virtual):

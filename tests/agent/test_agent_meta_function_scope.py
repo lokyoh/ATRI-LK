@@ -43,20 +43,20 @@ def test_call_defers_to_target_function():
     ctx = PermissionContext(user_id="1", level=PermissionLevel.USER)
 
     class _Target:
-        function_name = "tree"
+        function_name = "__bot_only_target__"
         scope = FunctionScope.BOT
         description = "demo"
 
     FunctionCallingManager.register(_Target)
     try:
         assert PermissionResolver.check("call", ctx).allowed is True
-        assert PermissionResolver.check("tree", ctx).allowed is False
+        assert PermissionResolver.check("__bot_only_target__", ctx).allowed is False
         assert (
             FunctionCallingManager.availability(
-                "tree", permission=ctx, record=False
+                "__bot_only_target__", permission=ctx, record=False
             ).available
             is False
         )
     finally:
-        FunctionCallingManager.function_calling.pop("tree", None)
+        FunctionCallingManager.unregister("__bot_only_target__")
         register_function_calling()

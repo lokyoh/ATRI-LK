@@ -79,6 +79,19 @@ class _FakeSide(FunctionCalling):
         return "ignored"
 
 
+class _FakeStatefulData(FunctionCalling):
+    function_name = "stateful_data"
+    scope = FunctionScope.CHAT
+    returns_data = True
+    side_effect = True
+    parallel_safe = False
+
+    @staticmethod
+    async def call(data: FunctionCallingData):
+        ORDER.append("stateful_data")
+        return "ok"
+
+
 class _FailingSide(FunctionCalling):
     function_name = "failing_side"
     scope = FunctionScope.CHAT
@@ -113,6 +126,7 @@ def registry(monkeypatch):
         _SerialData,
         _FakeSay,
         _FakeSide,
+        _FakeStatefulData,
         _FailingSide,
         _BrokenMd,
     ):
@@ -364,6 +378,40 @@ def test_max_side_effects_counts_across_rounds(registry):
     assert any("调用次数过多" in item for item in third.feedback)
 
 
+def test_stateful_data_call_counts_against_side_effect_limit(registry):
+    """returns_data=True 但声明 side_effect 的调用同样消耗配额。"""
+    result = asyncio.run(
+        ActionExecutor(max_side_effects=2).run(
+            [_call("stateful_data") for _ in range(4)], _ctx()
+        )
+    )
+    assert result.started_side_effects == 2
+    assert ORDER.count("stateful_data") == 2
+    assert sum("调用次数过多" in item for item in result.feedback) == 2
+    assert sum("调用stateful_data成功" in item for item in result.feedback) == 2
+
+
+def test_plan_repeated_calls_blocked_by_side_effect_limit(monkeypatch):
+    """单轮重复调 plan 超过上限时被拦截，且成功调用仍回填结果。"""
+    from ATRI.system.agent.agent import life as life_module
+    from ATRI.system.agent.agent.function_calling import register_function_calling
+
+    class _FakeLife:
+        def plan(self, target):
+            return []
+
+    monkeypatch.setattr(life_module, "get_life_system", lambda: _FakeLife())
+    register_function_calling()
+    result = asyncio.run(
+        ActionExecutor(max_side_effects=2).run(
+            [_call("plan", action="show") for _ in range(4)], _ctx()
+        )
+    )
+    assert result.started_side_effects == 2
+    assert sum("调用次数过多" in item for item in result.feedback) == 2
+    assert sum("调用plan成功" in item for item in result.feedback) == 2
+
+
 def test_data_call_timeout_is_fed_back(registry):
     class _Hang(FunctionCalling):
         function_name = "hang"
@@ -390,6 +438,11 @@ def test_declared_flags_on_builtins():
     assert say.parallel_safe is False
     assert recall.returns_data is True
     assert recall.parallel_safe is True
+    for name in ("plan", "wear", "home", "go"):
+        func = FunctionCallingManager.function_calling[name]
+        assert func.returns_data is True, name
+        assert func.side_effect is True, name
+    assert FunctionCallingManager.function_calling["where"].side_effect is False
 
 
 def test_say_args_are_intent_based():

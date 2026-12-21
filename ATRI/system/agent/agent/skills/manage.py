@@ -349,10 +349,26 @@ class SkillManager:
         if section:
             match = skill.find_section(section)
             if match is not None:
-                body = skill.content[match.start : match.end].strip()
+                full_body = skill.content[match.start : match.end].strip()
+                total = len(full_body)
+                if offset >= total and total:
+                    tail = (
+                        f"\n\n[本章节共 {total} 字，offset={offset} 已超出末尾；"
+                        f'可用 skill(name="{skill.name}", section="{section}") 从头读]'
+                    )
+                    return f"{title}\n\n{clamped}{tail}"
+                body = full_body[offset:]
                 if len(body) > limit:
-                    body = body[:limit] + "\n…（章节过长，已截断）"
-                return f"{title}\n\n{body}{clamped}"
+                    body = body[:limit]
+                    next_offset = offset + len(body)
+                    tail = (
+                        f"\n\n[本章节已读 {next_offset}/{total} 字；"
+                        f'继续读：skill(name="{skill.name}", section="{section}", '
+                        f"offset={next_offset})]"
+                    )
+                else:
+                    tail = ""
+                return f"{title}\n\n{body}{clamped}{tail}"
             chapter_list = "、".join(sections) or "（无章节）"
             return (
                 f"{title}\n\n章节「{section}」不存在。"

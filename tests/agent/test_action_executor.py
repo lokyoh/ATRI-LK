@@ -428,6 +428,24 @@ def test_data_call_timeout_is_fed_back(registry):
     assert result.keep_thinking is True
 
 
+def test_truncated_output_asks_to_shorten_not_rewrite_format(registry):
+    """finish_reason=length 时回填「拆短」，不能把截断当格式错误。"""
+    result = asyncio.run(
+        ActionExecutor().run(
+            [],
+            _ctx(),
+            ["第 1 行不是完整的功能调用"],
+            truncated=True,
+        )
+    )
+    assert result.keep_thinking is True
+    assert len(result.feedback) == 1
+    assert "截断" in result.feedback[0]
+    assert "更短" in result.feedback[0]
+    assert "无法解析" not in result.feedback[0]
+    assert "按格式重写" not in result.feedback[0]
+
+
 def test_declared_flags_on_builtins():
     from ATRI.system.agent.agent.function_calling import register_function_calling
 

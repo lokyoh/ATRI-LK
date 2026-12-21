@@ -124,13 +124,14 @@ def test_empty_content_falls_back_to_reasoning():
 def test_parse_response_shape():
     resp = _model("deepseek-chat")._parse_response(
         {
-            "choices": [{"message": {"content": "pong"}}],
+            "choices": [{"message": {"content": "pong"}, "finish_reason": "length"}],
             "usage": {"prompt_tokens": 5, "completion_tokens": 2},
         }
     )
 
     assert resp.content == "pong"
     assert resp.usage.prompt_tokens == 5
+    assert resp.finish_reason == "length"
 
 
 def test_factory_fills_default_endpoint():

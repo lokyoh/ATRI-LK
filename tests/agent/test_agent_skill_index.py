@@ -179,6 +179,35 @@ def test_skill_fc_hard_cap():
     assert "继续读" in result or len(body) <= MAX_SKILL_READ_CHARS
 
 
+def test_long_section_returns_offset_continue(manager):
+    """长章节被截断时必须给出本章节续读参数，不能只说一句「已截断」。"""
+    import re
+
+    manager.save_user(
+        "__long_section__",
+        "长章节用例",
+        "## 长章节\n" + "甲乙丙丁" * 60 + "\n## 另一节\n结尾\n",
+    )
+    skill = manager.get("__long_section__")
+    assert skill is not None
+
+    first = manager.read(skill, section="长章节", limit=40)
+    assert "继续读" in first
+    assert 'section="长章节"' in first
+    match = re.search(r"offset=(\d+)", first)
+    assert match is not None
+    next_offset = int(match.group(1))
+    assert next_offset > 0
+
+    second = manager.read(skill, section="长章节", offset=next_offset, limit=500)
+    assert "继续读" not in second
+    # 两段拼起来应覆盖长章节正文
+    first_body = first.split("\n\n", 1)[1].split("\n\n[", 1)[0]
+    second_body = second.split("\n\n", 1)[1].split("\n（单次最多", 1)[0]
+    assert (first_body + second_body).count("甲") == 60
+    assert "乙" in second_body
+
+
 def test_skill_fc_miss_lists_available_names():
     result = _call("skill", {"name": "__nope__"})
     assert "不存在" in result

@@ -148,6 +148,25 @@ def test_stream_error_status_raises():
         _parse_stream(FakeResponse("nope", status_code=500))
 
 
+def test_stream_and_plain_response_read_finish_reason():
+    chunks = [
+        {"choices": [{"delta": {"content": "半"}}]},
+        {
+            "choices": [{"delta": {"content": "截"}, "finish_reason": "length"}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 2},
+        },
+    ]
+    body = "\n".join(f"data: {json.dumps(c, ensure_ascii=False)}" for c in chunks)
+    stream_resp = _parse_stream(FakeResponse(body + "\n\ndata: [DONE]\n"))
+    assert stream_resp.content == "半截"
+    assert stream_resp.finish_reason == "length"
+
+    plain = _model()._parse_response(
+        {"choices": [{"message": {"content": "pong"}, "finish_reason": "length"}]}
+    )
+    assert plain.finish_reason == "length"
+
+
 def test_cache_identity_is_prefixed_device_and_app():
     assert cache_identity("think", "dev12345") == "atri-dev12345-think"
 

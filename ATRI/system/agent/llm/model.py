@@ -67,11 +67,14 @@ class LLMResponse:
         content: Any,
         usage: dict[str, Any] | None = None,
         model: str | None = None,
+        finish_reason: str | None = None,
     ):
         self.content = content
         self.usage = usage
         #: 实际应答的模型名（由 LLMManager 回填，供调用方换算计费）
         self.model = model
+        #: 供应商给出的结束原因，例如 ``"stop"`` / ``"length"``
+        self.finish_reason = finish_reason
 
 
 class ModelRequestError(Exception):
@@ -247,11 +250,13 @@ class LLMModel:
 
     def _parse_response(self, resp_json: dict) -> LLMResponse:
         """把一次完整响应翻成 LLMResponse。子类可覆盖。"""
-        message = (resp_json.get("choices") or [{}])[0].get("message", {})
+        choice = (resp_json.get("choices") or [{}])[0]
+        message = choice.get("message", {})
         usage_dict = resp_json.get("usage", {})
         return LLMResponse(
             content=self._message_text(message),
             usage=self._usage_from_dict(usage_dict),
+            finish_reason=choice.get("finish_reason"),
         )
 
 
@@ -266,6 +271,7 @@ def _parse_stream(resp, usage_parser=None) -> LLMResponse:
         )
     parts: list[str] = []
     usage_dict: dict[str, Any] = {}
+    finish_reason: str | None = None
     for line in resp.text.splitlines():
         line = line.strip()
         if not line.startswith("data:"):
@@ -285,11 +291,17 @@ def _parse_stream(resp, usage_parser=None) -> LLMResponse:
             piece = (choice.get("delta") or {}).get("content")
             if piece:
                 parts.append(piece)
+            if choice.get("finish_reason"):
+                finish_reason = choice["finish_reason"]
     if not parts and not usage_dict:
         raise ModelRequestError(f"流式响应为空: {resp.text[:200]}")
     parser = usage_parser or LLMModel._usage_from_dict
     usage = parser(usage_dict)
-    return LLMResponse(content="".join(parts).lstrip("\n"), usage=usage)
+    return LLMResponse(
+        content="".join(parts).lstrip("\n"),
+        usage=usage,
+        finish_reason=finish_reason,
+    )
 
 
 MODEL_TYPES: frozenset[str] = frozenset(mt.value for mt in ModelType)

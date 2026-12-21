@@ -93,6 +93,9 @@ class CallResult:
     side_effect: bool = False
 
 
+TRUNCATION_HINT = "本次输出被截断（达到长度上限），请把内容拆成更短的功能调用后再继续。"
+
+
 @dataclass
 class ActionResult:
     feedback: list[str] = field(default_factory=list)
@@ -185,12 +188,18 @@ class ActionExecutor:
         calls: list[dict],
         ctx: FunctionCallingData,
         issues: list[str] | None = None,
+        *,
+        truncated: bool = False,
     ) -> ActionResult:
         feedback_by_index: dict[int, list[str]] = {}
         results: list[CallResult] = []
         keep_thinking = False
 
-        if issues:
+        if truncated:
+            # 被长度上限截断时，后面的半截调用不是格式问题，别让模型照格式重写。
+            feedback_by_index[-1] = [TRUNCATION_HINT]
+            keep_thinking = True
+        elif issues:
             detail = "；".join(issues)
             feedback_by_index[-1] = [
                 f"本次输出有 {len(issues)} 处调用无法解析：{detail}。"

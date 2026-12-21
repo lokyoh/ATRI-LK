@@ -139,3 +139,186 @@ async def test_get_history_messages_uses_budget(monkeypatch):
 
     assert result == ["压缩后"]
     assert captured == [["a", "b"]]
+
+
+def test_llm_messages_budget_does_not_grow_across_21_rounds():
+    """21 轮思考的反馈不能无上限堆积：保留首条，最近消息压在预算内。"""
+    from ATRI.system.agent.llm.contents import (
+        LLMContents,
+        LLMMessage,
+        LLMMessages,
+    )
+
+    messages = LLMMessages(budget_tokens=400, max_messages=20)
+    first = LLMMessage("user", LLMContents().text("系统提示词"))
+    messages.add_message(first)
+    for round_index in range(21):
+        messages.add_message(
+            LLMMessage(
+                "assistant",
+                LLMContents().text(f"第{round_index}轮" + "思考" * 80),
+            )
+        )
+        messages.add_message(
+            LLMMessage("user", LLMContents().text(f"反馈{round_index}" + "结果" * 80))
+        )
+
+    assert len(messages.messages) <= 20
+    assert messages.messages[0] is first
+    total = sum(msg.token_estimate() for msg in messages.messages)
+    assert total <= 400
+    latest = messages.messages[-1].content.contents[0].content
+    assert "反馈20" in latest
+
+
+def _thinking_env(monkeypatch, responses):
+    """构造一个隔离的 ThinkingModel.thinking 运行环境，记录每轮发给模型的消息。"""
+    from types import SimpleNamespace
+
+    from ATRI.system.agent.agent.model import ChatArgs
+    from ATRI.system.agent.brain import chat_model, thinking
+
+    calls: list[list[str]] = []
+    queue = list(responses)
+
+    async def fake_call_agent(slot, messages, *args, **kwargs):
+        calls.append(
+            [
+                "".join(part.content for part in msg.content.contents)
+                for msg in messages.messages
+            ]
+        )
+        return queue.pop(0)
+
+    async def fake_get_prompt(self, *args, **kwargs):
+        return "思考提示词"
+
+    async def fake_get_history_prompt(self, *args, **kwargs):
+        return "历史聊天记录"
+
+    class _FakeOutbox:
+        def __init__(self, *args, **kwargs):
+            self.submitted_count = 0
+
+        def poll_feedback(self):
+            return []
+
+        async def drain(self, timeout=30.0):
+            return None
+
+    class _FakeChatMessage:
+        async def get_timely_messages_prompt(self, bot):
+            return ""
+
+    monkeypatch.setattr(
+        thinking, "llm_manager", SimpleNamespace(call_agent=fake_call_agent)
+    )
+    monkeypatch.setattr(thinking.ThinkingModel, "get_prompt", fake_get_prompt)
+    monkeypatch.setattr(
+        thinking.ThinkingModel, "get_history_prompt", fake_get_history_prompt
+    )
+    monkeypatch.setattr(
+        thinking.ThinkingModel, "get_system_prompt", lambda self, role="": "系统提示词"
+    )
+    monkeypatch.setattr(
+        thinking, "get_user_info", lambda uid: SimpleNamespace(memory=[], profile="")
+    )
+    monkeypatch.setattr(thinking, "describe_relation", lambda user: "普通群友")
+    monkeypatch.setattr(thinking, "get_state_prompt", lambda: "")
+    monkeypatch.setattr(thinking, "get_user_group", lambda uid: "")
+    monkeypatch.setattr(thinking, "bump_familiarity", lambda uid: None)
+    monkeypatch.setattr(
+        thinking,
+        "settle_from_turn",
+        lambda **kwargs: SimpleNamespace(mood=0.0, irritation=0.0),
+    )
+    monkeypatch.setattr(thinking, "ChatOutbox", _FakeOutbox)
+    monkeypatch.setattr(chat_model, "build_context", lambda **kwargs: None)
+
+    args = ChatArgs(
+        bot=None,
+        chat_id="c",
+        user_id="u",
+        skip_chat=False,
+        skip_judgment=True,
+        level="system",
+    )
+    history = SimpleNamespace(sender="u")
+    sender = SimpleNamespace(sent_count=0)
+    model = thinking.ThinkingModel()
+    chat_message = _FakeChatMessage()
+    return thinking, model, args, history, chat_message, sender, calls
+
+
+async def test_thinking_loop_limit_runs_exactly_limit_rounds(monkeypatch):
+    from ATRI.system.agent.config import config
+    from ATRI.system.agent.llm import LLMResponse
+
+    previous = config.get("max_thinking_times")
+    config.set("max_thinking_times", 5)
+    try:
+        thinking, model, args, history, chat_message, sender, calls = _thinking_env(
+            monkeypatch,
+            [LLMResponse("skills()") for _ in range(5)],
+        )
+        await model.thinking(
+            args,
+            history,
+            [],
+            "",
+            [],
+            chat_message,
+            sender,
+        )
+    finally:
+        config.set("max_thinking_times", previous)
+
+    assert len(calls) == 5
+    last_message = model.messages.messages[-1]
+    assert "调用次数达到上限" in last_message.content.contents[0].content
+
+
+async def test_thinking_truncated_output_gets_shorten_hint(monkeypatch):
+    from ATRI.system.agent.llm import LLMResponse
+
+    thinking, model, args, history, chat_message, sender, calls = _thinking_env(
+        monkeypatch,
+        [
+            LLMResponse('say(intent="hi"', finish_reason="length"),
+            LLMResponse("思考结束", finish_reason="stop"),
+        ],
+    )
+    await model.thinking(args, history, [], "", [], chat_message, sender)
+
+    assert len(calls) == 2
+    second_round = "\n".join(calls[1])
+    assert "截断" in second_round and "更短" in second_round
+    assert "按格式重写" not in second_round
+    assert "无法解析" not in second_round
+
+
+def test_thinking_messages_use_context_budget():
+    from ATRI.system.agent.brain.thinking import ThinkingModel
+    from ATRI.system.agent.config import config
+
+    model = ThinkingModel()
+    assert model.messages.budget_tokens == int(config.get("context_budget_tokens"))
+
+
+def test_llm_messages_truncates_single_oversized_message_to_budget():
+    from ATRI.system.agent.llm.contents import (
+        TRUNCATED_MARK,
+        LLMContents,
+        LLMMessage,
+        LLMMessages,
+    )
+
+    messages = LLMMessages(budget_tokens=120)
+    messages.add_message(LLMMessage("user", LLMContents().text("提示")))
+    messages.add_message(LLMMessage("user", LLMContents().text("超长内容" * 500)))
+
+    assert len(messages.messages) == 2
+    text = messages.messages[-1].content.contents[0].content
+    assert TRUNCATED_MARK in text
+    total = sum(msg.token_estimate() for msg in messages.messages)
+    assert total <= 120

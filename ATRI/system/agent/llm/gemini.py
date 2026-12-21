@@ -46,9 +46,13 @@ async def call_func(
             output_tokens=usage_dict["candidatesTokenCount"],
             cache_hit_tokens=usage_dict.get("cachedContentTokenCount", 0),
         )
+        candidate = data["candidates"][0]
+        reason = str(candidate.get("finishReason") or "").lower()
+        finish_reason = "length" if reason == "max_tokens" else (reason or None)
         return LLMResponse(
-            content=data["candidates"][0]["content"]["parts"][0]["text"],
+            content=candidate["content"]["parts"][0]["text"],
             usage=usage,
+            finish_reason=finish_reason,
         )
     log.warning(f"请求失败了:{response.status_code}\n{response.text}")
     raise ModelRequestError(

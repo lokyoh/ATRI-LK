@@ -57,6 +57,7 @@ async def _finish_turn(
     sender,
     outbox,
     history_list: list[History],
+    current_history: History | None = None,
     rounds: int,
     started: float,
     limit: int,
@@ -79,11 +80,15 @@ async def _finish_turn(
             log.warning(f"排空聊天队列失败:{str_traceback(exc)}")
 
         try:
+            # 队列传入的是「当前消息之前」的历史；对话模式下当前消息同样算连发。
+            burst_history = list(history_list or [])
+            if mode == "chat" and current_history is not None:
+                burst_history.append(current_history)
             settled = settle_from_turn(
                 replied=bool(getattr(sender, "sent_count", 0)),
                 rounds=rounds,
                 user_was_master=(get_user_group(user_id) == "主人"),
-                burst=_burst_count(history_list, user_id),
+                burst=_burst_count(burst_history, user_id),
             )
             telemetry.feel(
                 mood=settled.mood,
@@ -113,8 +118,8 @@ async def _finish_turn(
                 chat_id=chat_id,
                 rounds=rounds,
                 duration=time.perf_counter() - started,
-                # 最多 limit+1 轮：跑满宽限轮才算撞顶
-                hit_limit=rounds > limit,
+                # 最多 limit 轮：跑满上限轮数才算撞顶
+                hit_limit=rounds >= limit,
                 failed=failed,
                 # 非 chat 的 trace 必须能和正常回复区分开。
                 proactive=mode != "chat",
@@ -261,7 +266,8 @@ def should_remind_forgot_send(
 
 class ThinkingModel:
     def __init__(self):
-        self.messages = LLMMessages()
+        budget = int(config.get("context_budget_tokens") or 8000)
+        self.messages = LLMMessages(budget_tokens=budget)
 
     @staticmethod
     async def get_history_prompt(
@@ -564,7 +570,7 @@ class ThinkingModel:
             reply_to_message_id=getattr(args, "reply_to_message_id", ""),
         )
         try:
-            while thinking_times <= limit:
+            while thinking_times < limit:
                 timely_messages_prompt = await chat_message.get_timely_messages_prompt(
                     args.bot
                 )
@@ -578,8 +584,9 @@ class ThinkingModel:
                 resp = await llm_manager.call_agent(
                     "think", self.messages, "主Agent思考", app_id="think"
                 )
+                truncated = getattr(resp, "finish_reason", None) == "length"
                 _, functions_data, issues = await self.process_resp(resp.content)
-                if not functions_data and not issues:
+                if not functions_data and not issues and not truncated:
                     # 有正文、没调用：这句话发不出去。提醒模型补一次 say，
                     # 否则聊天里就是「她突然不理人」，而且日志里看不出任何异常。
                     content = str(getattr(resp, "content", "") or "").strip()
@@ -612,7 +619,9 @@ class ThinkingModel:
                         thinking_times += 1
                         continue
                     break
-                result = await executor.run(functions_data, action_ctx, issues)
+                result = await executor.run(
+                    functions_data, action_ctx, issues, truncated=truncated
+                )
                 self.messages.add_message(
                     LLMMessage("assistant", LLMContents().text(resp.content))
                 )
@@ -627,7 +636,7 @@ class ThinkingModel:
                     # 没有新信息需要消化，直接结束，不再多烧一轮 token。
                     break
                 msg = "\n".join(result.feedback)
-                if thinking_times == limit:
+                if thinking_times >= limit:
                     msg += "\n调用次数达到上限,本次调用结束后直接结束本次任务"
                 self.messages.add_message(LLMMessage("user", LLMContents().text(msg)))
         except Exception:
@@ -640,6 +649,7 @@ class ThinkingModel:
                 sender=sender,
                 outbox=outbox,
                 history_list=history_list,
+                current_history=current_history,
                 rounds=thinking_times,
                 started=started,
                 limit=limit,

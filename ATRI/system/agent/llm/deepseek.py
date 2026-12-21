@@ -45,10 +45,12 @@ class DeepSeekModel(LLMModel):
         return str(text).lstrip("\n")
 
     def _parse_response(self, resp_json: dict) -> LLMResponse:
-        message = (resp_json.get("choices") or [{}])[0].get("message", {})
+        choice = (resp_json.get("choices") or [{}])[0]
+        message = choice.get("message", {})
         return LLMResponse(
             content=self._message_text(message),
             usage=self._usage_from_dict(resp_json.get("usage", {})),
+            finish_reason=choice.get("finish_reason"),
         )
 
 

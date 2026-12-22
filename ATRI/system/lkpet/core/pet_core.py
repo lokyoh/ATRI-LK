@@ -133,6 +133,9 @@ async def create_pet(
         lifespan_days=cfg.get("default_lifespan_days", 120),
     )
     ensure_initialized(pet, cfg)
+    from .reincarnation import lifespan_days_for
+
+    pet.lifespan_days = lifespan_days_for(pet, pet_config=cfg)
     pet.exp_next = calc_exp_next(pet.level)
     await save_pet(pet)
     return pet

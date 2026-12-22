@@ -47,12 +47,21 @@ def count_unmet_care_needs(pet, affection_config: dict[str, Any]) -> int:
     return unmet
 
 
-def affection_decay_amount(pet, daily_config: dict[str, Any] | None = None) -> int:
+def affection_decay_amount(
+    pet,
+    daily_config: dict[str, Any] | None = None,
+    *,
+    permanent_bonus: dict[str, int | float] | None = None,
+) -> int:
     """Return the affection lost today for the pet's unmet care needs.
 
     ``daily.yaml`` defines the ladder: the first unmet need costs the base
     value, and each further unmet need scales it (1.0 / 1.1 / 1.3 / 1.5).  A pet
     whose needs are all met loses nothing.
+
+    ``affection_decay_mult`` 是商店「羁绊护符」的衰减修正：配置写负值
+    （如 ``-0.15`` 表示衰减 −15%），乘区为 ``1 + 总加成``，下限 0。
+    基础衰减为 0 时直接返回 0，不受修正影响。
     """
     cfg = daily_config if daily_config is not None else _load_daily_config()
     affection_cfg = cfg["affection_decay"]
@@ -61,11 +70,23 @@ def affection_decay_amount(pet, daily_config: dict[str, Any] | None = None) -> i
         return 0
     multipliers = affection_cfg["multipliers"]
     index = min(unmet, len(multipliers)) - 1
-    return round(affection_cfg["base"] * multipliers[index])
+    loss = round(affection_cfg["base"] * multipliers[index])
+    if permanent_bonus is None:
+        from .reincarnation import bonus_for_pet
+
+        permanent_bonus = bonus_for_pet(pet)
+    try:
+        mult = float((permanent_bonus or {}).get("affection_decay_mult", 0) or 0)
+    except (TypeError, ValueError):
+        mult = 0.0
+    return max(0, round(loss * max(0.0, 1.0 + mult)))
 
 
 def apply_daily_decay(
-    pet, daily_config: dict[str, Any] | None = None
+    pet,
+    daily_config: dict[str, Any] | None = None,
+    *,
+    permanent_bonus: dict[str, int | float] | None = None,
 ) -> dict[str, int]:
     """Decay every status by one day and return the *actual* per-field change.
 
@@ -93,7 +114,7 @@ def apply_daily_decay(
     )
     pet.fatigue = clamp_status(pet.fatigue + decay["fatigue"], minimums["fatigue"])
 
-    loss = affection_decay_amount(pet, daily_cfg)
+    loss = affection_decay_amount(pet, daily_cfg, permanent_bonus=permanent_bonus)
     if loss:
         pet.affection = max(minimums["affection"], pet.affection - loss)
 

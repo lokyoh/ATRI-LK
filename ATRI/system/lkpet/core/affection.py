@@ -72,3 +72,8 @@ def add_affection(pet, amount: int) -> None:
     if current >= HIGH_AFFECTION:
         amount = max(1, amount // 2)
     pet.affection = min(AFFECTION_MAX, current + amount)
+    stats = getattr(pet, "stats", None)
+    if isinstance(stats, dict) and pet.affection > int(
+        stats.get("max_affection", 0) or 0
+    ):
+        stats["max_affection"] = int(pet.affection)

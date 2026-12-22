@@ -132,11 +132,18 @@ class RogueRun:
 
 
 def _starting_coins(pet) -> int:
-    """开局金币：``base_value`` + 每级 ``rogue_start_coins``。"""
+    """开局金币：``base_value`` + 每级 ``rogue_start_coins``。
+
+    永久加成只存在轮回行里，不能直接读 ``pet.permanent_bonuses``（Pet 没有
+    这列，生产环境恒为空）；统一走 :func:`core.reincarnation.bonus_for_pet`。
+    """
     if pet is None:
         return 0
-    bonuses = getattr(pet, "permanent_bonuses", None)
-    if not isinstance(bonuses, dict):
+    from ..reincarnation import bonus_for_pet
+
+    try:
+        bonuses = bonus_for_pet(pet)
+    except (FileNotFoundError, TypeError, ValueError):
         return 0
     try:
         base = int(bonuses.get("rogue_start_coins_base", 0) or 0)
@@ -846,8 +853,8 @@ async def start(pet, rogue) -> str:
     )
 
 
-def _change_entry_ticket(pet, delta: int) -> bool:
-    """增减 LK 背包里的入场券；成功返回 ``True``。
+def change_entry_ticket(player_id: str | int, delta: int) -> bool:
+    """增减某个玩家 LK 背包里的入场券；成功返回 ``True``。
 
     券是 LK 背包物品，读写都走 LK 账户。``get_user_data`` 返回的是**未加锁的副本**，
     必须放进 ``with`` 块，退出时才会由 ``__exit__`` 落库——所以变动一定要在 with 内完成，
@@ -856,18 +863,31 @@ def _change_entry_ticket(pet, delta: int) -> bool:
     from ...items import rogue_ticket_name
 
     name = rogue_ticket_name()
-    player_id = str(getattr(pet, "player_id", "") or "")
-    if not player_id:
+    uid = str(player_id or "")
+    if not uid:
         return False
     try:
         from ATRI.system.lkapi.entity.user import user_manager
 
-        with user_manager.get_user_data(player_id) as user_data:
+        with user_manager.get_user_data(uid) as user_data:
             if delta < 0 and not user_data.backpack.bp_has_item(name):
                 return False
             return bool(user_data.item_num_change(name, delta))
     except Exception:
         return False
+
+
+def grant_entry_tickets(player_id: str | int, count: int = 1) -> bool:
+    """向 LK 背包发放若干入场券（商店购买消耗品时调用）。"""
+    amount = int(count or 0)
+    if amount <= 0:
+        return True
+    return change_entry_ticket(player_id, amount)
+
+
+def _change_entry_ticket(pet, delta: int) -> bool:
+    """按宠物所属玩家增减 LK 背包入场券。"""
+    return change_entry_ticket(getattr(pet, "player_id", ""), delta)
 
 
 def _use_entry_ticket(pet) -> tuple[bool, str]:

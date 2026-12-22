@@ -225,6 +225,12 @@ async def perform_reincarnation(
     if pet.age_days > reinc.best_age_days:
         reinc.best_age_days = pet.age_days
 
+    # 成就判定要在重置（清空等级 / 年龄 / 技能）之前取样，否则「满级 / 寿终 /
+    # 技能收藏家」这类本世达成的条件会被新一世的数据覆盖。
+    from .achievements import evaluate_achievements
+
+    unlocked_achievements = evaluate_achievements(reinc, pet)
+
     reset_pet_for_reincarnation(pet, reinc, pet_config=pet_config)
     # 起始等级已在 reset 里用掉，「转世起点」这类一次性商品到此清零。
     # **必须晚于 reset**：先清再重置的话，本次轮回就拿不到起始等级了。
@@ -252,6 +258,7 @@ async def perform_reincarnation(
         "kept_skills": kept,
         "start_level": pet.level,
         "consumed_perks": consumed_start_level,
+        "achievements_unlocked": unlocked_achievements,
     }
 
 
@@ -268,12 +275,27 @@ def reset_pet_for_reincarnation(
     补齐等级里程碑；常规池技能与旧存档技能都会清空。
     """
     from .attributes import calc_attributes_on_level_up
+    from .daily import max_action_points
     from .skills import (
         apply_reincarnation_retention,
         ensure_skill_storage,
         grant_level_skills,
         grant_start_skills,
     )
+
+    cfg = pet_config if pet_config is not None else _load_pet_config()
+    # 用手里这份 ``reinc`` 的加成，不再读库：轮回流程里刚写过 permanent_bonuses，
+    # 再读一次既浪费又可能在并发下拿到旧值。
+    #
+    # 起始等级已经在下面**直接写进 pet.level** 了，所以这里要把
+    # ``start_level_bonus`` 摘掉——``calc_attributes_on_level_up`` 只认平值属性键，
+    # 本来也不会读它，但显式剔除能让"这个键不是属性加成"这件事在代码里可见，
+    # 免得以后有人误以为它该留在这里。
+    bonus = {
+        key: value
+        for key, value in (reinc.permanent_bonuses or {}).items()
+        if key != "start_level_bonus"
+    }
 
     pet.level = 1 + _pending_start_level_bonus(reinc)
     pet.exp = 0
@@ -290,6 +312,8 @@ def reset_pet_for_reincarnation(
     pet.affection = 0
     pet.health_state = "healthy"
     pet.emotion_state = "normal"
+    # 新一世从基础寿命 + 商店「阳寿」加成重新开始，不沿用上一世可能已耗尽的数值。
+    pet.lifespan_days = lifespan_days_for(pet, bonus, pet_config=cfg)
     ensure_skill_storage(pet)
     apply_reincarnation_retention(pet)
     grant_start_skills(pet)
@@ -298,23 +322,10 @@ def reset_pet_for_reincarnation(
     pet.talent_points = 0
     pet.talents = {}
     pet.trained_attributes = {}
-    pet.action_points = 10
+    pet.action_points = max_action_points(pet, bonus)
     pet.daily_flags = {}
     pet.is_alive = True
 
-    cfg = pet_config if pet_config is not None else _load_pet_config()
-    # 用手里这份 ``reinc`` 的加成，不再读库：轮回流程里刚写过 permanent_bonuses，
-    # 再读一次既浪费又可能在并发下拿到旧值。
-    #
-    # 起始等级已经在上面**直接写进 pet.level** 了，所以这里要把
-    # ``start_level_bonus`` 摘掉——``calc_attributes_on_level_up`` 只认平值属性键，
-    # 本来也不会读它，但显式剔除能让"这个键不是属性加成"这件事在代码里可见，
-    # 免得以后有人误以为它该留在这里。
-    bonus = {
-        key: value
-        for key, value in (reinc.permanent_bonuses or {}).items()
-        if key != "start_level_bonus"
-    }
     pet.attributes = calc_attributes_on_level_up(pet, cfg, permanent_bonus=bonus)
 
 
@@ -410,19 +421,64 @@ def bonus_for(player_id: str | int) -> dict[str, int | float]:
     return dict(reinc.permanent_bonuses or {})
 
 
+def bonus_for_pet(
+    pet, permanent_bonus: dict[str, int | float] | None = None
+) -> dict[str, Any]:
+    """读取某只宠物生效的永久加成。
+
+    永久加成的唯一存放点是 ``Reincarnation.permanent_bonuses``，``Pet`` 表里
+    没有这一列。早期消费者直接读 ``getattr(pet, "permanent_bonuses", {})``，
+    生产环境永远拿到空字典（只有测试假宠物手工塞了这个属性），于是商店卖出的
+    技能槽 / 商队本金 / 新加的生涯类效果全部不生效。
+
+    这里统一口径：显式传入优先；宠物对象上带 dict（测试 / 临时视图）直接用；
+    否则按 ``pet.player_id`` 同步查轮回行。任一环节读不到都返回空 dict。
+    """
+    if permanent_bonus is not None:
+        return dict(permanent_bonus or {})
+    direct = getattr(pet, "permanent_bonuses", None)
+    if isinstance(direct, dict):
+        return dict(direct)
+    player_id = getattr(pet, "player_id", None)
+    if player_id is None:
+        return {}
+    return bonus_for(player_id)
+
+
+def lifespan_days_for(
+    pet=None,
+    permanent_bonus: dict[str, int | float] | None = None,
+    *,
+    pet_config: dict[str, Any] | None = None,
+) -> int:
+    """宠物的寿命上限 = ``pet.yaml`` 默认寿命 + 商店 ``lifespan_bonus``。"""
+    cfg = pet_config if pet_config is not None else _load_pet_config()
+    try:
+        base = int(cfg.get("default_lifespan_days", 120))
+    except (TypeError, ValueError):
+        base = 120
+    bonus = bonus_for_pet(pet, permanent_bonus)
+    try:
+        extra = int(bonus.get("lifespan_bonus", 0) or 0)
+    except (TypeError, ValueError):
+        extra = 0
+    return max(1, base + extra)
+
+
 def refresh_pet_attributes(
     pet,
     permanent_bonus: dict[str, int | float] | None = None,
     *,
     pet_config: dict[str, Any] | None = None,
 ) -> None:
-    """按永久加重重算 ``pet.attributes``（**只改内存，不落库**）。
+    """按永久加重重算 ``pet.attributes`` 与寿命上限（**只改内存，不落库**）。
 
     属性是按等级 / 资质 / 年龄 / 天赋派生出来的，买完加成后必须整表重算，
     否则玩家要等到下次升级才看得见。调用方负责随后 ``save_pet``。
     """
     from .attributes import calc_attributes_on_level_up
 
-    bonus = permanent_bonus if permanent_bonus is not None else bonus_for(pet.player_id)
+    bonus = permanent_bonus if permanent_bonus is not None else bonus_for_pet(pet)
     cfg = pet_config if pet_config is not None else _load_pet_config()
     pet.attributes = calc_attributes_on_level_up(pet, cfg, permanent_bonus=bonus)
+    pet.lifespan_days = lifespan_days_for(pet, bonus, pet_config=cfg)

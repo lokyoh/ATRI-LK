@@ -239,6 +239,7 @@ class BattleSession:
         self._siphon_opened = False
         # 无尽模式的元素克制 / 穿甲 / 伤害加成乘区。空字典 = 爬塔路径，行为不变。
         self.pet_combat_mods: dict[str, float] = {}
+        self.pet_skill_dmg_bonus: float = 0.0
         # 无尽模式：出手时按技能元素重算乘区的构造器（爬塔为 None，不参与）
         self.pet_mods_builder: Any = None
         self.pet_default_element = "normal"
@@ -399,7 +400,20 @@ class BattleSession:
             + int(relic_stats["spd"])
         )
         self.hp_max = int(self.state.get("hp_max", self.pet_hp))
-        self.crit_rate = float(passives["crit_rate"]) + float(relic_stats["crit_rate"])
+        try:
+            from ..reincarnation import bonus_for_pet
+
+            permanent_bonus = bonus_for_pet(self.pet)
+        except Exception:
+            permanent_bonus = {}
+        self.pet_skill_dmg_bonus = float(
+            permanent_bonus.get("skill_dmg_bonus", 0.0) or 0.0
+        )
+        self.crit_rate = (
+            float(passives["crit_rate"])
+            + float(relic_stats["crit_rate"])
+            + float(permanent_bonus.get("crit_rate_bonus", 0.0) or 0.0)
+        )
         # 被动 dmg_mult 是平值相加的乘区（0.12 = +12%）；与遗物的 vs_boss_mult 相乘。
         self.dmg_mult = 1.0 + float(passives.get("dmg_mult", 0.0))
         self.out_mult = (
@@ -533,6 +547,7 @@ class BattleSession:
         enemy_solid: float = 0.0,
         atk_override: int | None = None,
         enemy_resist: dict[str, float] | None = None,
+        skill: bool = False,
     ) -> tuple[int, bool]:
         """我方输出（等级战力 × 遗物 vs_boss_mult × 被动 dmg_mult × 好感加成 × 暴击）。
 
@@ -545,6 +560,8 @@ class BattleSession:
         逐点相同，加成只对「已经确定的伤害」生效，不会顺带把基线压下去。
         """
         mult = (self.out_mult if bossy else 1.0) * self.dmg_mult * self.level_atk_mult
+        if skill:
+            mult *= 1.0 + self.pet_skill_dmg_bonus
         mods = self.pet_combat_mods
         if mods:
             mult *= float(mods.get("damage_bonus", 1.0))
@@ -1062,6 +1079,7 @@ class BattleSession:
                             float(rec["unit"].get("solid", 0.0) or 0.0),
                             atk_override=base_by_dir,
                             enemy_resist=rec["unit"].get("resist") or None,
+                            skill=True,
                         )
                         dealt = max(1, round(dmg * factor))
                         enemy_cap = max(1, int(rec["hp_cap"] or 1))

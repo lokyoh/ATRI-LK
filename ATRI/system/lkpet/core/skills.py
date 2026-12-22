@@ -118,13 +118,21 @@ def base_equipped_limit(
         return 4
 
 
+def _pet_bonuses(pet) -> dict[str, int | float]:
+    """宠物生效的永久加成（优先对象上缓存的测试视图，否则同步读轮回行）。"""
+    from .reincarnation import bonus_for_pet
+
+    try:
+        return bonus_for_pet(pet)
+    except (FileNotFoundError, TypeError, ValueError):
+        return {}
+
+
 def slot_bonus(pet, slot_type: str) -> int:
     """商店买到的额外槽位数（``{slot}_slot_bonus``）。"""
     if pet is None:
         return 0
-    bonuses = getattr(pet, "permanent_bonuses", None)
-    if not isinstance(bonuses, dict):
-        return 0
+    bonuses = _pet_bonuses(pet)
     try:
         return max(0, int(bonuses.get(f"{slot_type}_slot_bonus", 0) or 0))
     except (TypeError, ValueError):
@@ -584,7 +592,12 @@ def draw_reincarnation_skills(
 ) -> list[dict[str, Any]]:
     """按 ``grants.reincarnation_draw`` 抽若干个轮回技能；池子抽空即停止。"""
     cfg = skills_config if skills_config is not None else _load_skills_config()
-    draws = reincarnation_draw_count(cfg) if count is None else max(0, int(count))
+    if count is None:
+        draws = reincarnation_draw_count(cfg) + max(
+            0, int(_pet_bonuses(pet).get("draw_bonus", 0) or 0)
+        )
+    else:
+        draws = max(0, int(count))
     drawn: list[dict[str, Any]] = []
     for _ in range(draws):
         result = draw_reincarnation_skill(pet, cfg, rng=rng)
@@ -597,7 +610,11 @@ def draw_reincarnation_skills(
 def retention_skill_ids(
     pet, skills_config: dict[str, Any] | None = None
 ) -> dict[str, list[str]]:
-    """轮回时会保留下来的技能（按类型分组），不修改宠物。"""
+    """轮回时会保留下来的技能（按类型分组），不修改宠物。
+
+    默认保留来源为轮回 / 肉鸽奖励的技能；商店 ``retain_regular`` 每级再保留
+    1 个常规技能（``regular``），优先保留当前装备中的，其次按收集池顺序补足。
+    """
     cfg = skills_config if skills_config is not None else _load_skills_config()
     kept: dict[str, list[str]] = {}
     for slot in SLOT_TYPES:
@@ -606,6 +623,45 @@ def retention_skill_ids(
             for skill_id in known_skills(pet, slot)
             if source_of(pet, skill_id, cfg) in RETAINED_SOURCES
         ]
+
+    try:
+        quota = max(0, int(_pet_bonuses(pet).get("retain_regular", 0) or 0))
+    except (TypeError, ValueError):
+        quota = 0
+    if quota <= 0:
+        return kept
+
+    selected = {slot: set(kept[slot]) for slot in SLOT_TYPES}
+    queued: set[tuple[str, str]] = set()
+    candidates: list[tuple[str, str]] = []
+    equipped = _as_slot_map(getattr(pet, "skill_equipped", None))
+    for slot in SLOT_TYPES:
+        known = set(known_skills(pet, slot))
+        for skill_id in equipped[slot]:
+            pair = (slot, skill_id)
+            if (
+                skill_id in known
+                and pair not in queued
+                and skill_id not in selected[slot]
+            ):
+                queued.add(pair)
+                candidates.append(pair)
+    for slot in SLOT_TYPES:
+        for skill_id in known_skills(pet, slot):
+            pair = (slot, skill_id)
+            if pair not in queued and skill_id not in selected[slot]:
+                queued.add(pair)
+                candidates.append(pair)
+
+    taken = 0
+    for slot, skill_id in candidates:
+        if taken >= quota:
+            break
+        if source_of(pet, skill_id, cfg) != "regular":
+            continue
+        kept[slot].append(skill_id)
+        selected[slot].add(skill_id)
+        taken += 1
     return kept
 
 

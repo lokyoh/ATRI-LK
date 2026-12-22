@@ -20,6 +20,28 @@ def _load_daily_config() -> dict[str, Any]:
     return load_config("daily")
 
 
+def max_action_points(
+    pet=None,
+    permanent_bonus: dict[str, int | float] | None = None,
+    daily_config: dict[str, Any] | None = None,
+) -> int:
+    """每日行动点上限 = ``daily.yaml`` 基础值 + 商店 ``ap_bonus``。"""
+    cfg = daily_config if daily_config is not None else _load_daily_config()
+    try:
+        base = int((cfg.get("action_points") or {}).get("max_per_day", 10))
+    except (TypeError, ValueError):
+        base = 10
+    if permanent_bonus is None:
+        from .reincarnation import bonus_for_pet
+
+        permanent_bonus = bonus_for_pet(pet)
+    try:
+        extra = int((permanent_bonus or {}).get("ap_bonus", 0) or 0)
+    except (TypeError, ValueError):
+        extra = 0
+    return max(0, base + extra)
+
+
 def _daily_log(pet: Any, day: int, changes: dict[str, int]) -> str:
     parts = [f"第 {day} 天"]
     # 「体力」是疲劳的反向量：日志里报的是这一天的**净变化**，所以符号要反过来
@@ -59,11 +81,16 @@ async def settle_days(
     max_report_days = max(0, int(cfg["max_offline_days"]))
     report: list[dict[str, Any]] = []
     first_report_day = max(from_day + 1, to_day - max_report_days + 1)
+    from .reincarnation import bonus_for_pet
+
+    # 永久加成一次读出来，逐日结算共用：离线 30 天不该读 30 次库。
+    permanent_bonus = bonus_for_pet(pet)
+    action_points_max = max_action_points(pet, permanent_bonus, cfg)
 
     for day in range(from_day + 1, to_day + 1):
         pet.age_days += 1
-        changes = apply_daily_decay(pet, cfg)
-        pet.action_points = cfg["action_points"]["max_per_day"]
+        changes = apply_daily_decay(pet, cfg, permanent_bonus=permanent_bonus)
+        pet.action_points = action_points_max
         pet.ap_reset_day = day
         changes["age_days"] = 1
         changes["action_points"] = pet.action_points
@@ -89,6 +116,7 @@ async def settle_days(
         "report": report,
         "report_truncated": elapsed_days > max_report_days,
         "action_points": pet.action_points,
+        "action_points_max": action_points_max,
         "reincarnation": reincarnation,
     }
 

@@ -168,6 +168,15 @@ def consume_action_point(
     pet.action_points = max(0, pet.action_points - cost)
 
 
+def _action_points_max(pet, daily_config: dict[str, Any] | None = None) -> int:
+    from .daily import max_action_points
+
+    try:
+        return int(max_action_points(pet, daily_config=daily_config))
+    except Exception:
+        return 10
+
+
 _TRAIN_LABELS = {
     "hunger": "饱食",
     "mood": "心情",
@@ -400,6 +409,7 @@ async def feed(
         "affection": pet.affection,
         "affection_gain": roll,
         "action_points": pet.action_points,
+        "action_points_max": _action_points_max(pet, daily_config),
         "message": _feed_message(pet),
     }
 
@@ -433,6 +443,7 @@ async def play(
         "affection": pet.affection,
         "affection_gain": roll,
         "action_points": pet.action_points,
+        "action_points_max": _action_points_max(pet, daily_config),
         "message": get_play_message(pet),
     }
 
@@ -466,6 +477,7 @@ async def bathe(
         "affection": pet.affection,
         "affection_gain": roll,
         "action_points": pet.action_points,
+        "action_points_max": _action_points_max(pet, daily_config),
         "message": get_bathe_message(pet),
     }
 
@@ -501,6 +513,7 @@ async def rest(
         "affection_gain": roll,
         # rest 模板含 {action_points}：生产者必须带上扣点后的当前值。
         "action_points": pet.action_points,
+        "action_points_max": _action_points_max(pet, daily_config),
         "message": text("messages.rest", f"{pet.name}美美地睡了一觉", name=pet.name),
     }
 
@@ -600,6 +613,7 @@ async def train(
         "fatigue": pet.fatigue,
         "mood": pet.mood,
         "action_points": pet.action_points,
+        "action_points_max": _action_points_max(pet, daily_config),
         "level_up": level_result.get("level_up", False),
         "old_level": level_result.get("old_level", pet.level),
         "new_level": level_result.get("new_level", pet.level),

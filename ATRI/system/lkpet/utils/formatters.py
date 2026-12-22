@@ -78,14 +78,21 @@ def format_days(days: int) -> str:
     return f"{years}年{months}个月" if months else f"{years}年"
 
 
-def _max_action_points() -> int:
-    """每天的行动点上限（``daily.yaml`` 的 ``action_points.max_per_day``）。"""
+def _max_action_points(pet=None) -> int:
+    """每天的行动点上限（基础值 + 轮回商店的 ``ap_bonus``）。"""
     try:
-        return int(
-            (_load_config("daily").get("action_points") or {}).get("max_per_day", 10)
-        )
+        from ..core.daily import max_action_points
+
+        return int(max_action_points(pet, daily_config=_load_config("daily")))
     except Exception:
-        return 10
+        try:
+            return int(
+                (_load_config("daily").get("action_points") or {}).get(
+                    "max_per_day", 10
+                )
+            )
+        except Exception:
+            return 10
 
 
 def format_pet_status(pet, pet_config: dict[str, Any] | None = None) -> str:
@@ -123,7 +130,7 @@ def format_pet_status(pet, pet_config: dict[str, Any] | None = None) -> str:
         "affection": pet.affection,
         "affection_level": affection_level,
         "action_points": pet.action_points,
-        "action_points_max": _max_action_points(),
+        "action_points_max": _max_action_points(pet),
         "hp": attributes.get("hp", 0),
         "atk": attributes.get("atk", 0),
         "def": attributes.get("def", 0),
@@ -197,7 +204,7 @@ def format_pet_status(pet, pet_config: dict[str, Any] | None = None) -> str:
         style.meter(
             text("status.ap_label", "行动点"),
             pet.action_points,
-            _max_action_points(),
+            _max_action_points(pet),
         )
     )
 
@@ -1039,6 +1046,23 @@ def format_reincarnation_result(result: dict[str, Any]) -> str:
         )
     elif not drawn:
         lines.append(text("reincarnation.no_kept_skills", ""))
+    unlocked = [
+        str(item) for item in (result.get("achievements_unlocked") or []) if item
+    ]
+    if unlocked:
+        try:
+            from ..core.achievements import achievement_name
+
+            names = [achievement_name(item) for item in unlocked]
+        except Exception:
+            names = unlocked
+        lines.append(
+            text(
+                "reincarnation.achievements_unlocked",
+                "🏅 解锁成就：{names}",
+                names="、".join(names),
+            )
+        )
     return "\n".join(line for line in lines if line)
 
 
@@ -1060,8 +1084,24 @@ SHOP_EFFECT_LABELS = {
     "hp_pct": "生命",
     "spd_pct": "速度",
     "mp_pct": "魔力",
+    "passive_slot_bonus": "被动技能槽",
+    "active_slot_bonus": "主动技能槽",
+    "rogue_start_coins": "商队本金",
+    "lifespan_bonus": "寿命",
+    "ap_bonus": "每日行动点",
+    "affection_decay_mult": "好感衰减",
+    "draw_bonus": "轮回抽取",
+    "retain_regular": "常规技能保留",
+    "crit_rate_bonus": "暴击率",
+    "skill_dmg_bonus": "技能伤害",
+    "respec_ticket": "洗点券",
+    "rogue_ticket": "肉鸽入场券",
 }
 """商店效果键的中文名（展示层专用，不进 texts.yaml）。"""
+
+_RATIO_EFFECT_KEYS = frozenset(
+    {"affection_decay_mult", "crit_rate_bonus", "skill_dmg_bonus"}
+)
 
 
 def format_shop_effect(effect: dict[str, float] | None) -> str:
@@ -1075,12 +1115,21 @@ def format_shop_effect(effect: dict[str, float] | None) -> str:
     parts = []
     for key, value in effect.items():
         label = SHOP_EFFECT_LABELS.get(key, key)
+        number = float(value)
         if key.endswith("_pct"):
-            parts.append(f"{label} +{round(float(value) * 100, 2):g}%")
+            parts.append(f"{label} +{round(number * 100, 2):g}%")
+        elif key in _RATIO_EFFECT_KEYS:
+            pct = round(number * 100, 2)
+            sign = "+" if pct >= 0 else ""
+            parts.append(f"{label} {sign}{pct:g}%")
         elif "start_level" in key:
-            parts.append(f"{label} +{int(value)} 级")
+            parts.append(f"{label} +{int(number)} 级")
+        elif key == "lifespan_bonus":
+            parts.append(f"{label} +{int(number)} 天")
+        elif key == "ap_bonus":
+            parts.append(f"{label} +{int(number)}/日")
         else:
-            parts.append(f"{label} +{int(value)}")
+            parts.append(f"{label} +{int(number)}")
     return "｜".join(parts)
 
 
@@ -1348,6 +1397,23 @@ def format_shop_item(reinc, item_id: str) -> str:
     ]
     if info["desc"]:
         lines.append(text("shop.detail_desc", "「{desc}」", desc=info["desc"]))
+    if info.get("base_value"):
+        lines.append(
+            text(
+                "shop.detail_base",
+                "基础：{base}（买下第 1 级起计入一次，已含在累计效果里）",
+                base=info["base_value"],
+            )
+        )
+    if info.get("title"):
+        lines.append(text("shop.detail_title", "🏅 称号：{title}", title=info["title"]))
+    if info.get("exclusive"):
+        lines.append(
+            text(
+                "shop.detail_exclusive",
+                "⚠️ 互斥选项：选定后不可洗点、不可反悔。",
+            )
+        )
 
     if not info["unlocked"]:
         cycles = (spec.get("unlock") or {}).get("cycles", 1)
@@ -1416,6 +1482,19 @@ def format_shop_purchase(result: dict[str, Any]) -> str:
     单独一段——它不是成交内容，而是**提醒**，混在正文里会被当成已生效。
     """
     if result.get("consumable"):
+        if result.get("rogue_tickets"):
+            return text(
+                "shop.bought_ticket",
+                "✅ 已购买「{name}」（-{price} 点，剩余 {remaining}），"
+                "入场券 ×{rogue_tickets} 已放入 LK 背包。",
+                **result,
+            )
+        if result.get("title"):
+            return text(
+                "shop.bought_title",
+                "✅ 已购买「{name}」（-{price} 点，剩余 {remaining}）。",
+                **result,
+            )
         return text(
             "shop.bought_respec",
             "✅ 已购买「{name}」（-{price} 点，剩余 {remaining}）。现有洗点券 {tickets} 张。",
@@ -1426,14 +1505,25 @@ def format_shop_purchase(result: dict[str, Any]) -> str:
             "shop.bought",
             "✅ 已购买「{name}」第 {level} 级（-{price} 点，剩余 {remaining}）",
             **result,
-        ),
-        text(
-            "shop.bought_effect",
-            "效果：{before} → {after}",
-            before=format_shop_effect(result.get("before")),
-            after=format_shop_effect(result.get("after")),
-        ),
+        )
     ]
+    if result.get("title"):
+        lines.append(
+            text(
+                "shop.bought_title_owned",
+                "🏅 已获得称号：{title}",
+                title=str(result.get("title_name") or result.get("title")),
+            )
+        )
+    elif result.get("before") or result.get("after"):
+        lines.append(
+            text(
+                "shop.bought_effect",
+                "效果：{before} → {after}",
+                before=format_shop_effect(result.get("before")),
+                after=format_shop_effect(result.get("after")),
+            )
+        )
     if result.get("consumable_on_reincarnation"):
         lines.append(
             text(

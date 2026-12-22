@@ -671,6 +671,11 @@ async def _shop_dispatch(matcher, event: Event, args: BaseMessage) -> None:
                 await _save_reinc(reinc)
                 pet = await pet_core.get_pet(player_id)
                 if pet is not None:
+                    all_titles = set(shop.title_items().values())
+                    if pet.title in all_titles and pet.title not in shop.owned_titles(
+                        reinc
+                    ):
+                        pet.title = None
                     reincarnation.refresh_pet_attributes(pet, reinc.permanent_bonuses)
                     await pet_core.save_pet(pet)
                 await reply.finish(matcher, format_shop_respec(result, done=True))
@@ -778,13 +783,34 @@ async def _shop_buy(matcher, player_id: str, reinc, token: str) -> None:
     """购买一件商品并立即把加成落到宠物属性上。"""
     from ..core import shop
 
+    snapshot = (
+        int(getattr(reinc, "spent_points", 0) or 0),
+        dict(getattr(reinc, "perk_levels", None) or {}),
+        dict(getattr(reinc, "permanent_bonuses", None) or {}),
+        int(getattr(reinc, "respec_tickets", 0) or 0),
+    )
+    rogue_count = 0
+    result: dict = {}
     try:
         item_id = shop.resolve_item(token)
         spec = shop.catalog().get(item_id) or {}
         result = shop.purchase(reinc, item_id)
+        rogue_count = int(result.get("rogue_tickets", 0) or 0)
+        if rogue_count:
+            from ..core.roguelike.run_state import grant_entry_tickets
+
+            if not grant_entry_tickets(player_id, rogue_count):
+                (
+                    reinc.spent_points,
+                    reinc.perk_levels,
+                    reinc.permanent_bonuses,
+                    reinc.respec_tickets,
+                ) = snapshot
+                raise ValueError("入场券发放失败，请确认已登录 LK 账户")
     except ValueError as exc:
         await reply.finish(matcher, text("shop.unknown", "❌ {msg}", msg=str(exc)))
 
+    result["tickets_granted"] = bool(rogue_count)
     result["consumable_on_reincarnation"] = bool(
         result.get("consumed_on_reincarnation")
     ) or shop.consumes_on_reincarnation(spec)
@@ -793,6 +819,24 @@ async def _shop_buy(matcher, player_id: str, reinc, token: str) -> None:
     # 买完立刻重算属性：否则玩家要等到下次升级才看得见加成。
     pet = await pet_core.get_pet(player_id)
     if pet is not None:
+        if result.get("title"):
+            title_id = str(result["title"])
+            pet.title = title_id
+            title_name = title_id
+            try:
+                from ..config_loader import load_config
+
+                titles = load_config("pet").get("titles") or {}
+                node = titles.get(title_id) or {}
+                if isinstance(node, dict) and node.get("name"):
+                    title_name = str(node["name"])
+            except Exception:
+                pass
+            result["title_name"] = title_name
+            try:
+                await biography.unlock_title(pet, title_name)
+            except Exception as exc:  # pragma: no cover - biography 落库失败不阻断购买
+                log.warning(f"商店称号写入失败：{exc!r}")
         reincarnation.refresh_pet_attributes(pet, reinc.permanent_bonuses)
         await pet_core.save_pet(pet)
 
@@ -1148,9 +1192,7 @@ async def handle_endless(event: Event, args: BaseMessage = CommandArg()):
                     kind=endless_core.floor_meta(run)["kind"],
                     region=run.region,
                 )
-                msg = _endless_prefixed(
-                    "🌱 无尽模式开局"
-                ) + endless_core.render_summary(run)
+                msg = "🌱 无尽模式开局\n" + endless_core.render_summary(run)
             elif raw == "继续":
                 if running is None:
                     msg = _endless_usage()
@@ -1165,9 +1207,7 @@ async def handle_endless(event: Event, args: BaseMessage = CommandArg()):
                         region=running.region,
                         resumed=True,
                     )
-                    msg = _endless_prefixed(
-                        "🔁 继续本局"
-                    ) + endless_core.render_summary(running)
+                    msg = "🔁 继续本局\n" + endless_core.render_summary(running)
             elif raw.startswith("查看") and running is not None:
                 msg, panel_name = _endless_look(running, raw)
             elif raw.split()[0] in endless_core.PANELS and running is not None:
@@ -1356,8 +1396,6 @@ def _endless_shop_action(run, raw: str) -> tuple[str, bool]:
         out = refresh_shop(run)
         if not out.get("ok"):
             reason = str(out.get("reason") or "")
-            if reason == "capped":
-                return "刷新次数已用尽。", False
             if reason == "poor":
                 return "金币不够刷新（需要 " + str(out.get("cost", 0)) + "）。", False
             return "刷新失败：" + reason, False
@@ -1629,7 +1667,6 @@ def _endless_step(run, number: int) -> tuple[str, bool]:
     import random as _random
 
     from ..core.endless import (
-        RogueRun,
         battle_actions,
         begin_battle,
         choose_event,
@@ -1651,7 +1688,6 @@ def _endless_step(run, number: int) -> tuple[str, bool]:
         submit,
     )
 
-    assert isinstance(run, RogueRun)
     pending = run.pending or {}
 
     # 1) 升级 4 选 1 优先级最高
@@ -1853,18 +1889,16 @@ def _endless_step(run, number: int) -> tuple[str, bool]:
 
 
 def _endless_seed(player_id: str) -> int:
-    """开局种子：玩家号 + 当前时间，保证每次开局不同。"""
-    from time import time
+    """开局种子：玩家号 + 纳秒时间戳，跨进程也不会同秒撞种子。"""
+    from time import time_ns
+    from zlib import crc32
 
-    return abs(hash((str(player_id), int(time())))) % (2**31)
+    raw = f"{player_id}:{time_ns()}".encode()
+    return int(crc32(raw)) & 0x7FFFFFFF
 
 
 def _endless_usage() -> str:
     return endless_core.usage()
-
-
-def _endless_prefixed(title: str) -> str:
-    return title + "\n"
 
 
 def _endless_settle_text(summary: dict) -> str:

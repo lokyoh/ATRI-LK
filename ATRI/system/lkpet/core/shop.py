@@ -50,8 +50,24 @@ PERK_EFFECT_KEYS = frozenset(
         "active_slot_bonus",
         # 局内资源（每局开局结算一次，不跨局累加）
         "rogue_start_coins",
+        # 生涯类（第二期）
+        "lifespan_bonus",
+        "ap_bonus",
+        "affection_decay_mult",
+        # 技艺类（第二期）
+        "draw_bonus",
+        "retain_regular",
+        # 传承烙印（第二期）
+        "crit_rate_bonus",
+        "skill_dmg_bonus",
+        # 消耗品（第二期）
+        "respec_ticket",
+        "rogue_ticket",
     }
 )
+
+CONSUMABLE_EFFECT_KEYS = frozenset({"respec_ticket", "rogue_ticket"})
+"""只允许出现在 ``consumable: true`` 商品上的效果键。"""
 """本模块认识的 ``effect`` 键白名单。
 
 * ``*_bonus``：**平值**加成，直接加到属性上（``start_level_bonus`` 特殊，
@@ -239,6 +255,71 @@ def total_effect(
             continue
         result[str(key)] = float(value) * levels
     return result
+
+
+def effective_effect(
+    spec: dict[str, Any],
+    levels: int,
+    cfg: dict[str, Any] | None = None,
+) -> dict[str, float]:
+    """展示/回执口径的累计效果：``total_effect`` + 一次性的 ``base_value``。
+
+    实际加成写进 ``permanent_bonuses`` 时也是「至少买 1 级才计入一次 base」
+    （见 :func:`recompute_bonuses`），展示层必须用同一口径，否则玩家买完
+    看到的数值和生效数值对不上。
+    """
+    count = max(0, int(levels))
+    if count <= 0:
+        return {}
+    result = total_effect(spec, count, cfg)
+    base = spec.get("base_value")
+    if isinstance(base, int | float) and base:
+        for key in spec.get("effect") or {}:
+            result[str(key)] = result.get(str(key), 0.0) + float(base)
+    return result
+
+
+def exclusive_group(spec: dict[str, Any]) -> str:
+    """互斥组名（``exclusive: brand``）；未设置返回空串。"""
+    return str(spec.get("exclusive") or "").strip()
+
+
+def is_title_item(spec: dict[str, Any]) -> bool:
+    """是否为称号类商品（顶层带非空 ``title``）。"""
+    return bool(str(spec.get("title") or "").strip())
+
+
+def title_items(cfg: dict[str, Any] | None = None) -> dict[str, str]:
+    """``{商品 id: 称号标识}``，只收录带 ``title`` 的商品。"""
+    result: dict[str, str] = {}
+    for item_id, spec in catalog(cfg).items():
+        if is_title_item(spec):
+            result[item_id] = str(spec.get("title") or "").strip()
+    return result
+
+
+def owned_titles(reinc, cfg: dict[str, Any] | None = None) -> set[str]:
+    """玩家当前通过商店持有、尚未被洗掉的称号标识。"""
+    owned: set[str] = set()
+    for item_id, title in title_items(cfg).items():
+        if owned_level(reinc, item_id) > 0:
+            owned.add(title)
+    return owned
+
+
+def exclusive_choice(
+    reinc,
+    group: str,
+    cfg: dict[str, Any] | None = None,
+) -> str | None:
+    """互斥组里已经买下的商品 id；未选过返回 ``None``。"""
+    wanted = str(group or "").strip()
+    if not wanted:
+        return None
+    for item_id, spec in catalog(cfg).items():
+        if exclusive_group(spec) == wanted and owned_level(reinc, item_id) > 0:
+            return item_id
+    return None
 
 
 def recompute_bonuses(
@@ -493,8 +574,8 @@ def describe_item(
     available = available_points(reinc)
 
     one = total_effect(spec, 1, cfg)
-    current = total_effect(spec, owned, cfg) if owned else {}
-    upcoming = total_effect(spec, owned + 1, cfg) if price is not None else current
+    current = effective_effect(spec, owned, cfg)
+    upcoming = effective_effect(spec, owned + 1, cfg) if price is not None else current
 
     return {
         "id": item_id,
@@ -513,6 +594,9 @@ def describe_item(
         "per_level": one,
         "current_effect": current,
         "next_effect": upcoming,
+        "base_value": spec.get("base_value"),
+        "exclusive": exclusive_group(spec),
+        "title": str(spec.get("title") or "").strip() or None,
         "consumed_on_reincarnation": consumes_on_reincarnation(spec),
     }
 
@@ -542,17 +626,33 @@ def purchase(
     if price is None:
         raise ValueError("这条已经买满了")
 
+    group = exclusive_group(spec)
+    if group:
+        chosen = exclusive_choice(reinc, group, cfg)
+        if chosen and chosen != str(item_id):
+            chosen_spec = specs.get(chosen) or {}
+            raise ValueError(
+                f"已经选择了「{chosen_spec.get('name') or chosen}」，"
+                "同一组的选项不能反悔"
+            )
+
     available = available_points(reinc)
     if price > available:
         raise ValueError(f"成就点不足（需要 {price}，可用 {available}）")
 
-    before = total_effect(spec, owned, cfg)
+    before = effective_effect(spec, owned, cfg)
     levels = dict(getattr(reinc, "perk_levels", None) or {})
+    rogue_ticket_count = 0
 
-    # 消耗品不产生等级（如洗点券），直接发放数量。
+    # 消耗品不产生等级（如洗点券 / 入场券），直接发放数量。
     if is_consumable(spec):
-        tickets = int((spec.get("effect") or {}).get("respec_ticket", 0) or 0)
-        reinc.respec_tickets = int(getattr(reinc, "respec_tickets", 0) or 0) + tickets
+        effect = spec.get("effect") or {}
+        tickets = int(effect.get("respec_ticket", 0) or 0)
+        rogue_ticket_count = max(0, int(effect.get("rogue_ticket", 0) or 0))
+        if tickets:
+            reinc.respec_tickets = (
+                int(getattr(reinc, "respec_tickets", 0) or 0) + tickets
+            )
         new_level = owned
     else:
         levels[str(item_id)] = owned + 1
@@ -578,9 +678,12 @@ def purchase(
         "price": price,
         "remaining": available_points(reinc),
         "before": before,
-        "after": total_effect(spec, new_level, cfg),
+        "after": effective_effect(spec, new_level, cfg),
         "consumable": is_consumable(spec),
         "tickets": int(getattr(reinc, "respec_tickets", 0) or 0),
+        "rogue_tickets": rogue_ticket_count,
+        "title": str(spec.get("title") or "").strip() or None,
+        "exclusive": group or None,
     }
 
 
@@ -600,6 +703,7 @@ def respec_refund(
 
     refund = 0
     cleared: dict[str, int] = {}
+    protected: dict[str, int] = {}
     for item_id, owned in levels.items():
         spec = specs.get(str(item_id))
         if spec is None:
@@ -610,12 +714,17 @@ def respec_refund(
             continue
         if count <= 0:
             continue
+        # 互斥烙印是「唯一不可反悔的一格」：洗点不退还也不清除。
+        if exclusive_group(spec):
+            protected[str(item_id)] = count
+            continue
         cleared[str(item_id)] = count
         refund += total_cost(spec, count, cfg)
 
     return {
         "refund": int(refund * ratio),
         "cleared": cleared,
+        "protected": protected,
         "items": len(cleared),
         "levels": sum(cleared.values()),
         "tickets": int(getattr(reinc, "respec_tickets", 0) or 0),
@@ -631,8 +740,15 @@ def respec(reinc, cfg: dict[str, Any] | None = None) -> dict[str, Any]:
         raise ValueError("现在没有任何可洗的商品")
 
     reinc.respec_tickets = preview["tickets"] - 1
-    reinc.perk_levels = {}
-    reinc.permanent_bonuses = {}
+    protected = dict(preview.get("protected") or {})
+    reinc.perk_levels = dict(protected)
+    specs = catalog(cfg)
+    remaining = {
+        key: value
+        for key, value in protected.items()
+        if not consumes_on_reincarnation(specs.get(key, {}))
+    }
+    reinc.permanent_bonuses = recompute_bonuses(remaining, cfg) if remaining else {}
     reinc.spent_points = max(
         0, int(getattr(reinc, "spent_points", 0) or 0) - preview["refund"]
     )
@@ -640,6 +756,7 @@ def respec(reinc, cfg: dict[str, Any] | None = None) -> dict[str, Any]:
         "refund": preview["refund"],
         "items": preview["items"],
         "levels": preview["levels"],
+        "protected": protected,
         "tickets": reinc.respec_tickets,
     }
 
@@ -682,12 +799,17 @@ def validate_catalog(cfg: dict[str, Any] | None = None) -> list[str]:
             problems.append(f"{name}：category「{cat}」不在 categories 里")
 
         effect = spec.get("effect") or {}
-        if not isinstance(effect, dict) or not effect:
+        title_id = str(spec.get("title") or "").strip()
+        if not isinstance(effect, dict) or (not effect and not title_id):
             problems.append(f"{name}：缺少 effect")
-        else:
+        elif isinstance(effect, dict):
             unknown = set(effect) - PERK_EFFECT_KEYS
             if unknown:
                 problems.append(f"{name}：未知的 effect 键 {sorted(unknown)}")
+            if not is_consumable(spec):
+                bad = set(effect) & CONSUMABLE_EFFECT_KEYS
+                if bad:
+                    problems.append(f"{name}：{sorted(bad)} 只能用于 consumable 商品")
 
         mode = level_mode(spec)
         if mode == LEVEL_CAPPED:
@@ -698,6 +820,41 @@ def validate_catalog(cfg: dict[str, Any] | None = None) -> list[str]:
                 problems.append(f"{name}：max_level 必须是整数")
         if mode == _CONSUMABLE and not spec.get("consumable"):
             problems.append(f"{name}：consumable 标记异常")
+
+        if is_consumable(spec) and not (
+            title_id
+            or (isinstance(effect, dict) and set(effect) & CONSUMABLE_EFFECT_KEYS)
+        ):
+            problems.append(f"{name}：consumable 商品缺少可发放的 effect 或 title")
+
+        if title_id:
+            if mode != LEVEL_CAPPED:
+                problems.append(f"{name}：称号商品必须使用 capped 等级")
+            else:
+                try:
+                    if int(spec.get("max_level", 1)) != 1:
+                        problems.append(f"{name}：称号商品只能买一次（max_level=1）")
+                except (TypeError, ValueError):
+                    problems.append(f"{name}：称号商品的 max_level 必须是整数")
+
+        group = exclusive_group(spec)
+        if group:
+            if mode != LEVEL_CAPPED:
+                problems.append(f"{name}：exclusive 商品必须使用 capped 等级")
+            else:
+                try:
+                    if int(spec.get("max_level", 1)) != 1:
+                        problems.append(
+                            f"{name}：exclusive 商品只能买一次（max_level=1）"
+                        )
+                except (TypeError, ValueError):
+                    problems.append(f"{name}：exclusive 商品的 max_level 必须是整数")
+
+        base_value = spec.get("base_value")
+        if base_value is not None and (
+            not isinstance(base_value, int | float) or base_value < 0
+        ):
+            problems.append(f"{name}：base_value 必须是非负数")
 
         cost = spec.get("cost")
         if isinstance(cost, dict):

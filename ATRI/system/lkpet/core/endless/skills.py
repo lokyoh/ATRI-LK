@@ -52,9 +52,29 @@ ENHANCE_STEP = 0.15
 
 
 def load_skills_config() -> dict[str, Any]:
-    from ...config_loader import load_config
+    """无尽技能定义表，并把 ``endless.yaml`` 的熟练度参数并入 ``limits``。
 
-    return load_config("endless_skills")
+    ``core/skills.py`` 的 ``get_skill_power`` / ``increase_proficiency`` 读
+    ``limits.proficiency_*``；无尽把这三项单独放在 ``endless.yaml`` 顶层
+    ``proficiency``（gain / max / power_bonus），这里做一次性映射。
+    """
+    from ...config_loader import load_config
+    from .config import load_endless_config
+
+    raw = load_config("endless_skills")
+    cfg = dict(raw)
+    limits = dict(cfg.get("limits") or {})
+    prof = load_endless_config().get("proficiency") or {}
+    for src, dst in (
+        ("gain", "proficiency_gain"),
+        ("max", "proficiency_max"),
+        ("power_bonus", "proficiency_power_bonus"),
+    ):
+        if src in prof and dst not in limits:
+            limits[dst] = prof[src]
+    if limits:
+        cfg["limits"] = limits
+    return cfg
 
 
 def skill_list(cfg: dict[str, Any] | None = None) -> list[dict[str, Any]]:

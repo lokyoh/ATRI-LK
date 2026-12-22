@@ -12,7 +12,7 @@ import random
 from math import floor
 from typing import Any
 
-from ..roguelike.battle import BattleSession
+from ..roguelike.battle import TIMEOUT_ELEMENTS, BattleSession
 from .attrs import apply_to_session, merge_attrs
 from .avatar import EndlessAvatar
 from .combat import mods_builder, player_element, resistance_scale
@@ -169,16 +169,7 @@ ENEMY_PEN_BASE = 0.05
 ENEMY_PEN_STEP = 0.003
 """每层增长的穿甲量；0.003 × 100 层 = 0.30，封顶 0.35。"""
 
-ENEMY_TIMEOUT_ELEMENTS = (
-    "normal",
-    "fire",
-    "ice",
-    "wind",
-    "earth",
-    "thunder",
-    "dark",
-    "light",
-)
+ENEMY_TIMEOUT_ELEMENTS = TIMEOUT_ELEMENTS
 """超时扣血随机取的元素池：玩家只堆单一抗性挡不住。"""
 
 SHIELD_BASE_PCT = 0.20
@@ -259,11 +250,10 @@ def _build_monster(
     def_ = max(0, floor(float(base.get("def", 0)) * k * scale * inner * tier_mult))
     # SPD 不吃 k / 阶段倍率 / 阶段内缩放：只受分级系数影响
     spd = max(1, floor(float(base.get("spd", 10)) * tier_mult))
-    # 敌人元素取本阶段的区域主推元素（§11.2）：每区 3 种，
-    # 单一元素套装在该区域至少有一半有效。
-    from .floor import REGION_ELEMENTS
+    # 敌人元素取本阶段的区域主推元素（§11.2）：数量受 region.spread 限制。
+    from .floor import region_elements
 
-    elements = REGION_ELEMENTS.get(str(run.region)) or ("normal",)
+    elements = region_elements(str(run.region), cfg) or ("normal",)
     element = str(rng.choice(list(elements)))
 
     from .monsters import draw_monster, resist_of
@@ -298,7 +288,9 @@ def _build_monster(
 
     # §11.2：抗性由**描述**推出，不是随机
     traits = (
-        resist_of(str(drawn.get("desc") or ""), str(run.region), rng) if drawn else {}
+        resist_of(str(drawn.get("desc") or ""), str(run.region), rng, cfg)
+        if drawn
+        else {}
     )
     # 怪池自带的 traits 全量继承：数值乘区算在这里（早于精英/首领倍率之外的放大），
     # 机制字段（棘刺/自爆/再生/闪避/吸血/暴击）直接铺到单位上。
@@ -470,8 +462,11 @@ def begin_battle(
     log: list[tuple[int, str]] = []
     session = BattleSession(avatar, state, monster, cfg, rng, log=log)
     session.manual = True
+    session.overtime = True
     _attach_attrs(session, run, monster)
     session.step_until_my_turn()
+    # 开局步进若触发熟练度/超时等写入，也要回写 pending
+    run.pending["proficiency"] = dict(avatar.skill_proficiency)
     return _after_step(run, session, monster, cfg, count_step=False)
 
 
@@ -556,6 +551,7 @@ def submit(
     log: list[tuple[int, str]] = []
     session = BattleSession(avatar, state, monster, cfg, rng, log=log)
     session.manual = True
+    session.overtime = True
     # 每次续战都要重新挂：load_session 只恢复血/蓝/条，不恢复局内属性
     _attach_attrs(session, run, monster)
     if not load_session(session, data):
@@ -563,22 +559,18 @@ def submit(
         return {"ended": True, "victory": False, "log": [], "error": "bad_session"}
     _tally_action(run, action)
     session.submit_action(action)
+    # 熟练度涨在临时代理上，必须回写 pending，否则下一场（甚至下一步）归零
+    run.pending["proficiency"] = dict(avatar.skill_proficiency)
     return _after_step(run, session, monster, cfg)
 
 
 def _apply_timeout_damage(session: BattleSession, cfg: dict[str, Any]) -> int:
-    """回合超上限后的每回合扣血（§12.4）。
+    """超时扣血数值（§12.4）：第 101 回合起每回合随机元素普通伤害。
 
-    伤害值 = 当前回合数，元素从 8 种随机取——走普通伤害公式，
-    玩家的 def / 抗性 / 闪避照常生效，所以它不是真伤。
+    实际扣血在 :meth:`BattleSession.timeout_damage` 的回合结算里执行；
+    这个入口保留给测试/复用，只计算结果不扣血。
     """
-    limit = int((cfg.get("battle") or {}).get("max_rounds", 100) or 100)
-    if session.turn <= limit:
-        return 0
-    element = session.rng.choice(list(ENEMY_TIMEOUT_ELEMENTS))
-    # 命中威力（护盾吃掉的部分也算扣血，超时惩罚不该被盾白嫖）
-    hit, _taken = session._enemy_damage_to_pet(int(session.turn), element=str(element))
-    return int(hit)
+    return session.timeout_damage(cfg, apply=False)
 
 
 def _tally_action(run: RogueRun, action: dict[str, Any] | None) -> None:
@@ -598,12 +590,16 @@ def _after_step(
     count_step: bool = True,
 ) -> dict[str, Any]:
     """把进度写回 run；判断战斗是否结束。"""
+    # 超时扣血在会话的回合结算里逐回合执行；这里只判断「是否在超时阶段
+    # 被打死」以区分死因（生命耗尽 vs 回合用尽），不再重复扣血。
+    timed_out = (
+        session.pet_hp <= 0
+        and session._pick_target() is not None
+        and session.frames >= session.max_frames
+    )
     run.hp = max(0, session.pet_hp)
     # 魔力不回写：它只活在战斗里，下一场照旧满蓝
-    timed_out = (
-        session.frames >= session.max_frames and session._pick_target() is not None
-    )
-    ended = session.pet_hp <= 0 or session._pick_target() is None or timed_out
+    ended = session.pet_hp <= 0 or session._pick_target() is None
     victory = session.pet_hp > 0 and session._pick_target() is None
     if count_step:
         run.pending["_steps"] = int(run.pending.get("_steps") or 0) + 1
@@ -703,7 +699,15 @@ def drop_rewards(
     rng = rng or random.Random(f"{run.seed}:{run.floor}:drop")
     stage = stage_of(run.floor)
     unlocked = relic_max_tier(stage)
-    source = "boss" if boss else ("elite" if elite else "normal")
+    source = (
+        "boss"
+        if boss
+        else "elite_fight"
+        if elite_fight
+        else "elite"
+        if elite
+        else "normal"
+    )
     out: dict[str, Any] = {
         "relic": None,
         "gear": None,

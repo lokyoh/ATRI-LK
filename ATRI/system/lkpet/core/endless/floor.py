@@ -44,6 +44,23 @@ REGION_ELEMENTS: dict[str, tuple[str, ...]] = {
 """每区域 3 种主打元素：单一元素套装在该区域至少有一半有效。"""
 
 
+def region_elements(
+    region_id: str, cfg: dict[str, Any] | None = None
+) -> tuple[str, ...]:
+    """该区域的主打元素，数量受 ``endless.yaml`` 的 ``region.spread`` 限制。"""
+    base = REGION_ELEMENTS.get(str(region_id)) or ()
+    if not base:
+        return ()
+    cfg = cfg or load_endless_config()
+    node = cfg.get("region") or {}
+    try:
+        spread = int(node.get("spread", len(base)) or len(base))
+    except (TypeError, ValueError):
+        spread = len(base)
+    spread = max(1, min(len(base), spread))
+    return tuple(base[:spread])
+
+
 def stage_of(floor: int) -> int:
     """层号 → 阶段号（从 1 起）。"""
     return max(1, (int(floor) - 1) // STAGE_FLOORS + 1)

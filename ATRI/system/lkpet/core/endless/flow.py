@@ -28,9 +28,6 @@ from .progression import (
 from .relics import relic_attr_effects, set_bonuses, total_stat_bonuses
 from .run import RogueRun
 
-REWARD_EXP = {1: 40, 2: 40}
-"""普通 / 强化的经验基准（来自 endless.yaml 的 rewards.exp）。"""
-
 
 def _cfg() -> dict[str, Any]:
     return load_endless_config()
@@ -60,11 +57,26 @@ def exp_reward(
     return max(1, round(int(table.get(key, 40) or 40) * base_scale))
 
 
-def coin_reward(run: RogueRun, *, elite: bool = False, boss: bool = False) -> int:
+def coin_reward(
+    run: RogueRun,
+    *,
+    elite: bool = False,
+    boss: bool = False,
+    elite_fight: bool = False,
+) -> int:
     """金币奖励：固定基准 ±30% 随机，不随层数上涨。"""
     cfg = _cfg()
     table = (cfg.get("rewards") or {}).get("coins") or {}
-    base = int(table.get("boss" if boss else "elite" if elite else "normal", 40) or 40)
+    key = (
+        "boss"
+        if boss
+        else "elite"
+        if elite
+        else "elite_fight"
+        if elite_fight
+        else "normal"
+    )
+    base = int(table.get(key, 40) or 40)
     spread = float((cfg.get("rewards") or {}).get("variance", 0.30))
     lo = 1.0 - spread
     hi = 1.0 + spread
@@ -181,7 +193,7 @@ def settle_battle(
     输了也能拿一部分经验——否则一次失手就白打，节奏太硬。
     """
     got_exp = exp_reward(run, elite=elite, boss=boss, elite_fight=elite_fight)
-    got_coins = coin_reward(run, elite=elite, boss=boss)
+    got_coins = coin_reward(run, elite=elite, boss=boss, elite_fight=elite_fight)
     if not victor:
         got_coins = 0
     # 群怪层选项：奖励翻倍（只乘打赢的那份，输了不吃罚）

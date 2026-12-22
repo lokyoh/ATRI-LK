@@ -78,6 +78,7 @@ from .floor import (
     offset_of,
     option_count,
     pick_secondary,
+    region_elements,
     region_of,
     stage_of,
 )
@@ -201,6 +202,7 @@ from .shop import (
     pick_relics,
     refresh_cost,
     roll_shop,
+    shop_slots,
     weighted_relic_pool,
 )
 from .shop import (
@@ -416,6 +418,7 @@ __all__ = [
     "refresh_cost",
     "refresh_floor",
     "refresh_shop",
+    "region_elements",
     "region_events",
     "region_of",
     "region_of_id",
@@ -445,6 +448,7 @@ __all__ = [
     "set_meta",
     "settle",
     "settle_battle",
+    "shop_slots",
     "shop_state",
     "skill_action",
     "skill_archetype",

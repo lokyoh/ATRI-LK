@@ -102,7 +102,10 @@ def draw_monster(
 
 
 def resist_of(
-    desc: str, region_id: str = "", rng: random.Random | None = None
+    desc: str,
+    region_id: str = "",
+    rng: random.Random | None = None,
+    cfg: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """抗性与闪避：**优先由描述推出**，推不出才用区域主打元素兜底。
 
@@ -113,7 +116,7 @@ def resist_of(
 
     ``rng`` 为空时不做兜底（纯描述推），方便单独测描述规则。
     """
-    from .floor import REGION_ELEMENTS
+    from .floor import region_elements
 
     text = str(desc or "")
     out: dict[str, Any] = {}
@@ -127,7 +130,7 @@ def resist_of(
     if any(word in text for word in DODGE_WORDS):
         out["dodge"] = 0.2
     if not out.get("resist") and rng is not None:
-        elements = REGION_ELEMENTS.get(str(region_id)) or ()
+        elements = region_elements(str(region_id), cfg)
         if elements:
             out["resist"] = {str(rng.choice(list(elements))): 30.0}
     return out

@@ -1,16 +1,16 @@
-"""无尽模式的商店：11 个位置、刷新、购买。
+"""无尽模式的商店：货架、刷新、购买。
 
 只在每阶段第 9 层出现，与普通战斗二选一。
 
-货架固定 12 个位置：5 遗物 + 3 技能 + 1 武器 + 1 防具 + 2 饰品。
-**每类商品的等阶规则不同**：
+货架位置与数量读 ``endless.yaml`` 的 ``shop.slots``（默认 5 遗物 + 3 技能 +
+1 武器 + 1 防具 + 2 饰品 = 12 位）。**每类商品的等阶规则不同**：
 
     遗物  按档位概率表掷（凑套需要全档流通）
     技能  当前已解锁的最高等，且只刷「尚未获得」的
     装备  当前已解锁的最高等
 
-刷新 10 金/次、每次 +10，同一次进店上限 5 次。
-买走的位置变空、不补货；金币不足只显示价格不可买。
+刷新价格读 ``shop.refresh``（默认 20 金起、每次 +10），**无次数上限**，
+离店重置。买走的位置变空、不补货；金币不足只显示价格不可买。
 """
 
 from __future__ import annotations
@@ -77,23 +77,40 @@ def default_relic_price(spec: dict[str, Any]) -> int:
     return RELIC_PRICE.get(tier, RELIC_PRICE[1])
 
 
-def _shop_cfg(name: str, default: Any) -> Any:
+def _shop_cfg(name: str, default: Any, cfg: dict[str, Any] | None = None) -> Any:
     """读 ``endless.yaml`` 的 ``shop.<name>``；缺就退回默认值。"""
     from .config import load_endless_config
 
-    node = (load_endless_config().get("shop") or {}).get(name)
+    root = cfg if isinstance(cfg, dict) else load_endless_config()
+    node = (root.get("shop") or {}).get(name)
     return default if node is None else node
 
 
-def refresh_cost(times: int) -> int:
+def shop_slots(cfg: dict[str, Any] | None = None) -> tuple[tuple[str, int], ...]:
+    """货架槽位表：``[(类型, 数量), ...]``，读 ``shop.slots`` 并兜底默认值。"""
+    raw = _shop_cfg("slots", None, cfg)
+    if not isinstance(raw, dict) or not raw:
+        return SLOTS
+    out: list[tuple[str, int]] = []
+    for kind, count in raw.items():
+        try:
+            n = max(0, int(count))
+        except (TypeError, ValueError):
+            n = 0
+        if n > 0:
+            out.append((str(kind), n))
+    return tuple(out) if out else SLOTS
+
+
+def refresh_cost(times: int, cfg: dict[str, Any] | None = None) -> int:
     """第 times+1 次刷新要多少钱。
 
-    **没有次数上限**，价格随次数线性递增（10 / 20 / 30 …）。
+    **没有次数上限**，价格随次数线性递增（默认 20 / 30 / 40 …）。
     传负数时返回 -1（非法输入，调用方当「刷不了」处理）。
     """
     if times < 0:
         return -1
-    node = _shop_cfg("refresh", {})
+    node = _shop_cfg("refresh", {}, cfg)
     first = (
         int(node.get("first", REFRESH_FIRST))
         if isinstance(node, dict)
@@ -125,6 +142,7 @@ def weighted_relic_pool(
     specs: dict[str, dict[str, Any]],
     owned: dict[str, int] | None,
     rng: random.Random,
+    cfg: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     """按词条加权筛候选池：60% 只留同词条，40% 只留异词条。
 
@@ -141,7 +159,7 @@ def weighted_relic_pool(
     for spec in pool:
         keys = {str(k) for k in (spec.get("effect") or {})}
         (same if keys & mine else diff).append(spec)
-    want_same = rng.random() < float(_shop_cfg("affix_bias", AFFIX_SAME))
+    want_same = rng.random() < float(_shop_cfg("affix_bias", AFFIX_SAME, cfg))
     chosen = same if want_same else diff
     if not chosen:
         chosen = diff if want_same else same
@@ -155,6 +173,7 @@ def pick_relics(
     owned: dict[str, int] | None,
     count: int,
     pricer: RelicPricer,
+    cfg: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     """刷 count 件互不重复的遗物。"""
     out: list[dict[str, Any]] = []
@@ -163,7 +182,7 @@ def pick_relics(
     while len(out) < count and guard < 40:
         guard += 1
         tier = roll_tier(rng, stage)
-        pool = weighted_relic_pool(tier, specs, owned, rng)
+        pool = weighted_relic_pool(tier, specs, owned, rng, cfg)
         if not pool:
             if not tier_available(tier, owned):
                 break
@@ -210,23 +229,36 @@ def roll_shop(
     """生成一整排货架。每个位置独立掷；任何一个位置都可能为空。
 
     空位置保留 ``spec: None``，让界面能画出「这一格没东西」。
+    位置构成表读 ``shop.slots``，总格数以它在本次配置下的合计为准。
     """
-    relics = pick_relics(rng, stage, relic_specs(relic_cfg), owned_relics, 5, pricer)
-    skills = offer_skills(rng, stage, known_skills, 3, skill_cfg)
-    weapons = pick_gear(rng, stage, "weapon", 1, gear_cfg)
-    armors = pick_gear(rng, stage, "armor", 1, gear_cfg)
-    accs = pick_gear(rng, stage, "accessory", 2, gear_cfg)
-
+    slots = shop_slots(cfg)
+    shelf_size = sum(count for _, count in slots)
     out: list[dict[str, Any]] = []
-    for spec in relics:
-        out.append({"kind": "relic", "spec": spec, "price": spec["price"]})
-    for spec in skills:
-        out.append({"kind": "skill", "spec": spec, "price": price_of_skill(spec)})
-    for spec in weapons + armors + accs:
-        out.append({"kind": "gear", "spec": spec, "price": price_of(spec)})
-    while len(out) < SHELF_SIZE:
+    for kind, count in slots:
+        if kind == "relic":
+            relics = pick_relics(
+                rng,
+                stage,
+                relic_specs(relic_cfg),
+                owned_relics,
+                count,
+                pricer,
+                cfg,
+            )
+            for spec in relics:
+                out.append({"kind": "relic", "spec": spec, "price": spec["price"]})
+        elif kind == "skill":
+            skills = offer_skills(rng, stage, known_skills, count, skill_cfg)
+            for spec in skills:
+                out.append(
+                    {"kind": "skill", "spec": spec, "price": price_of_skill(spec)}
+                )
+        elif kind in ("weapon", "armor", "accessory"):
+            for spec in pick_gear(rng, stage, kind, count, gear_cfg):
+                out.append({"kind": "gear", "spec": spec, "price": price_of(spec)})
+    while len(out) < shelf_size:
         out.append({"kind": "empty", "spec": None, "price": 0})
-    return out[:SHELF_SIZE]
+    return out[:shelf_size]
 
 
 def buy(

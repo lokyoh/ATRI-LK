@@ -92,6 +92,18 @@ def _damage(
 _PACK_MARKS = "①②③④⑤⑥⑦⑧⑨⑩"
 """群怪成员的编号后缀：让战报里一眼分出「哪一只在出手」。"""
 
+TIMEOUT_ELEMENTS: tuple[str, ...] = (
+    "normal",
+    "fire",
+    "ice",
+    "wind",
+    "earth",
+    "thunder",
+    "dark",
+    "light",
+)
+"""超时扣血随机取的元素池：玩家只堆单一抗性挡不住。"""
+
 
 def _pack_mark(index: int) -> str:
     """第 ``index`` 只群怪的后缀（1 起；超出范围回退为 ``#N``）。"""
@@ -215,6 +227,9 @@ class BattleSession:
         self.unactionable = unactionable_cfg(cfg)
         # 手动战斗：manual=False 时与原实现逐点等价（见 test_lkpet_endless_manual）。
         self.manual = False
+        # 无尽模式：超过 max_rounds 后不回退／不中止，改由超时扣血逼迫分出胜负。
+        # 爬塔保持 False，仍在 max_frames 处截止。
+        self.overtime = False
         self.frame_phase = "idle"  # idle -> gauged -> done -> idle
         self.pending_actors: list[tuple[str, int | None, float]] = []
         self.actor_cursor = 0
@@ -2050,6 +2065,51 @@ class BattleSession:
     # 主循环
     # -------------------------------------------------------------------------
 
+    def _can_continue(self) -> bool:
+        """战斗是否该继续：无尽超时后允许越过 max_frames，直到分出胜负。"""
+        if self.pet_hp <= 0 or self._pick_target() is None:
+            return False
+        return self.overtime or self.frames < self.max_frames
+
+    def timeout_damage(self, cfg: dict[str, Any] | None = None, *, apply: bool) -> int:
+        """§12.4 超时扣血：第 101 回合起每回合随机元素普通伤害，伤害 = 回合数。
+
+        ``battle.timeout_damage`` 为 ``round_number`` 时取当前回合数；给正数时
+        取固定值；``off`` / ``none`` / 0 关闭。走普攻伤害公式（def / 抗性 /
+        闪避照常生效），``apply=True`` 时扣血并写战报；返回实际扣到的生命。
+        """
+        cfg = cfg if cfg is not None else self.cfg
+        battle = cfg.get("battle") or {}
+        mode = battle.get("timeout_damage", "round_number")
+        if mode in (None, False, "", 0, "off", "none", "disabled"):
+            return 0
+        limit = int(battle.get("max_rounds", self.max_rounds) or self.max_rounds)
+        if self.turn <= limit and self.frames < self.max_frames:
+            return 0
+        turn = (
+            max(self.turn, limit + 1) if self.frames >= self.max_frames else self.turn
+        )
+        if isinstance(mode, int | float) and not isinstance(mode, bool):
+            amount = int(mode)
+        else:
+            amount = int(turn)
+        amount = max(1, amount)
+        element = self.rng.choice(list(TIMEOUT_ELEMENTS))
+        hit, taken = self._enemy_damage_to_pet(amount, element=str(element))
+        if not apply:
+            return int(taken)
+        dmg = int(taken)
+        self.pet_hp = max(0, self.pet_hp - dmg)
+        if self.pet_hp <= 0:
+            self._special_revive()
+        self._blog(
+            "log_timeout_damage",
+            "回合{round} 超时惩罚，受到 {dmg} 点伤害（剩余 {hp}）。",
+            dmg=dmg,
+            hp=self.pet_hp,
+        )
+        return dmg
+
     def run(self) -> BattleResult:
         """运行战斗直到结束。
 
@@ -2060,11 +2120,7 @@ class BattleSession:
         # 回合结束上的话这条机制在短战斗里完全不出现（见 _passive_siphon）。
         self._frame_phase_reset()
         self._passive_siphon_once()
-        while (
-            self.frames < self.max_frames
-            and self.pet_hp > 0
-            and self._pick_target() is not None
-        ):
+        while self._can_continue():
             self.frames += 1
             self._run_round()
 
@@ -2073,6 +2129,7 @@ class BattleSession:
             not victory
             and self.pet_hp > 0
             and self._pick_target() is not None
+            and not self.overtime
             and self.frames >= self.max_frames
         ):
             self._blog(
@@ -2179,11 +2236,7 @@ class BattleSession:
         self._passive_siphon_once()
         self.pet_action_ready = False
         self.pending_action = None
-        while (
-            self.frames < self.max_frames
-            and self.pet_hp > 0
-            and self._pick_target() is not None
-        ):
+        while self._can_continue():
             self.frames += 1
             self._run_round()
             if self.frame_phase == "gauged" and self.manual:
@@ -2271,6 +2324,9 @@ class BattleSession:
             # 事件遗物的回合代价（血祭 / 吸蓝）：与抽蓝同口径，每回合结算一次。
             # 只挂在开场那次的话，这类遗物一场战斗只掉一次血，代价形同虚设。
             self._special_round_tick()
+            # 无尽超时扣血：第 101 回合起每回合结算一次（§12.4）。
+            if self.overtime and self.turn > self.max_rounds:
+                self.timeout_damage(self.cfg, apply=True)
 
         # —— 削弱消退：每个 debuff **各自**从施加时起累积帧 ——
         # 与冷却同样的理由：旧写法挂在「回合末」，施加减益后一跨过回合边界

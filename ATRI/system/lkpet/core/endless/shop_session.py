@@ -34,7 +34,7 @@ def open_shop(
         rng,
         stage_of(int(getattr(run, "floor", 1) or 1)),
         owned_relics={str(r): 1 for r in (getattr(run, "relics", None) or [])},
-        known_skills=list(_active_skills(run)),
+        known_skills=_shop_known_skills(run),
         cfg=cfg,
     )
     run.pending.pop("type", None)
@@ -44,11 +44,11 @@ def open_shop(
     return session
 
 
-def _active_skills(run: Any) -> list[str]:
-    skills = getattr(run, "skills", None) or {}
-    if isinstance(skills, dict):
-        return [str(s) for ids in skills.values() for s in (ids or [])]
-    return [str(s) for s in skills]
+def _shop_known_skills(run: Any) -> list[str]:
+    """已学会的技能（含换下的）：商店只刷尚未获得的。"""
+    from .flow import known_skills
+
+    return [str(s) for s in known_skills(run)]
 
 
 def shop_state(run: Any) -> dict[str, Any] | None:
@@ -69,7 +69,7 @@ def refresh_shop(
     if session is None:
         return {"ok": False, "reason": "no_shop"}
     times = int(session.get("refreshes", 0) or 0)
-    cost = refresh_cost(times)
+    cost = refresh_cost(times, cfg)
     if run.coins < cost:
         return {"ok": False, "reason": "poor", "cost": cost}
     run.coins -= cost
@@ -78,7 +78,7 @@ def refresh_shop(
         rng,
         stage_of(int(getattr(run, "floor", 1) or 1)),
         owned_relics={str(r): 1 for r in (getattr(run, "relics", None) or [])},
-        known_skills=list(_active_skills(run)),
+        known_skills=_shop_known_skills(run),
         cfg=cfg,
     )
     session["shelf"] = shelf
@@ -128,6 +128,10 @@ def purchase(
         run.equip = equipped
         if replaced:
             run.pending.setdefault("gear_stock", []).append(replaced)
+        # 买到手并自动换上会改 hp/mp 上限，立刻同步
+        from .flow import sync_resources
+
+        sync_resources(run)
 
     return {
         "ok": True,

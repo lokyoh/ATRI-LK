@@ -1,9 +1,11 @@
+import math
 import re
 
 from fastapi import APIRouter, Query
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
+from ATRI.auth.trace import trace_buffer
 from ATRI.exceptions import (
     ErrorInfo,
     cleanup_errors,
@@ -131,6 +133,75 @@ async def _(path: str | None = None) -> Result[list[SystemFolderSize]]:
     except Exception as e:
         log.error(f"{router.prefix}/folder_sizes 调用错误:{str_traceback(e)}")
         return Result.fail(f"统计磁盘占用失败：{type(e).__name__}: {e}")
+
+
+def _summarize_traces(traces) -> list[dict]:
+    grouped: dict[str, list] = {}
+    for trace in traces:
+        key = trace.service or "(无服务)"
+        grouped.setdefault(key, []).append(trace)
+    summaries = []
+    for service, group in grouped.items():
+        durations = sorted(float(t.duration_ms or 0.0) for t in group)
+        p95_index = max(0, math.ceil(len(durations) * 0.95) - 1)
+        total_ms = sum(durations)
+        summaries.append(
+            {
+                "service": service,
+                "count": len(group),
+                "deny": sum(1 for t in group if t.decision == "deny"),
+                "avg_ms": round(total_ms / len(group), 3),
+                "p95_ms": round(durations[p95_index], 3),
+                "max_ms": round(durations[-1], 3),
+            }
+        )
+    summaries.sort(key=lambda item: (-item["p95_ms"], -item["count"], item["service"]))
+    return summaries
+
+
+@router.get(
+    "/auth_traces",
+    dependencies=[authentication()],
+    response_model=Result[dict],
+    response_class=JSONResponse,
+    description="获取鉴权追踪与按服务聚合的 P95 耗时（按 P95 降序）",
+)
+async def _(
+    service: str | None = None,
+    limit: int = Query(100, ge=1, le=500),
+) -> Result[dict]:
+    try:
+        items = trace_buffer.recent(trace_buffer.capacity)
+        if service:
+            items = [item for item in items if (item.service or "(无服务)") == service]
+        summaries = _summarize_traces(items)
+        recent = list(reversed(items))[:limit]
+        return Result.ok(
+            {
+                "total": len(items),
+                "capacity": trace_buffer.capacity,
+                "services": summaries,
+                "traces": [
+                    {
+                        "trace_id": item.trace_id,
+                        "created_at": item.created_at,
+                        "decision": item.decision,
+                        "stage": item.stage,
+                        "reason": item.reason,
+                        "service": item.service,
+                        "bot_id": item.bot_id,
+                        "user_id": item.user_id,
+                        "group_id": item.group_id,
+                        "duration_ms": item.duration_ms,
+                    }
+                    for item in recent
+                ],
+            },
+            "拿到鉴权追踪啦!",
+        )
+    except Exception as e:
+        log.error(f"{router.prefix}/auth_traces 调用错误:{str_traceback(e)}")
+        return Result.fail(f"读取鉴权追踪失败：{type(e).__name__}: {e}")
 
 
 __all__ = ["router"]

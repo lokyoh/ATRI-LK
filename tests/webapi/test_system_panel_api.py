@@ -92,6 +92,64 @@ def test_system_selfcheck_endpoint(monkeypatch):
     assert res.data[2]["skipped"] is True
 
 
+def test_auth_traces_endpoint_aggregates_p95_and_sorts(monkeypatch):
+    from ATRI.auth.reason import BlockReason
+    from ATRI.auth.trace import TraceBuffer
+    from ATRI.system.webapi.api.tabs import system as system_api
+
+    buf = TraceBuffer(capacity=50)
+    for idx, duration in enumerate([10, 20, 30, 40, 50], start=1):
+        buf.record(
+            decision="allow",
+            stage="service",
+            reason=None,
+            service="农场",
+            bot_id="1",
+            user_id="u1",
+            group_id="g1",
+            duration_ms=duration,
+            trace_id=f"farm-{idx}",
+        )
+    for idx, duration in enumerate([100, 200, 300], start=1):
+        buf.record(
+            decision="deny",
+            stage="service",
+            reason=BlockReason.SERVICE_CD,
+            service="钓鱼",
+            bot_id="1",
+            user_id="u2",
+            group_id="g2",
+            duration_ms=duration,
+            trace_id=f"fish-{idx}",
+        )
+    monkeypatch.setattr(system_api, "trace_buffer", buf)
+
+    endpoint = _endpoint(system_api.router, "/system/auth_traces")
+    res = asyncio.run(endpoint(service=None, limit=3))
+    assert res.suc is True
+    assert res.data["total"] == 8
+    assert res.data["capacity"] == 50
+    services = res.data["services"]
+    assert [item["service"] for item in services] == ["钓鱼", "农场"]
+    assert services[0]["count"] == 3
+    assert services[0]["deny"] == 3
+    assert services[0]["p95_ms"] == 300.0
+    assert services[0]["max_ms"] == 300.0
+    assert services[1]["p95_ms"] == 50.0
+    assert services[1]["avg_ms"] == 30.0
+    assert [item["trace_id"] for item in res.data["traces"]] == [
+        "fish-3",
+        "fish-2",
+        "fish-1",
+    ]
+
+    filtered = asyncio.run(endpoint(service="农场", limit=10))
+    assert filtered.suc is True
+    assert filtered.data["total"] == 5
+    assert [item["service"] for item in filtered.data["services"]] == ["农场"]
+    assert len(filtered.data["traces"]) == 5
+
+
 def test_system_folder_sizes_endpoint(monkeypatch, tmp_path):
     from ATRI.system.webapi.api.tabs import system as system_api
 

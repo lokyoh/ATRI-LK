@@ -1,5 +1,5 @@
 from nonebot.compat import model_dump
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class Group(BaseModel):
@@ -71,6 +71,58 @@ class Friend(BaseModel):
     """备注"""
     ava_url: str = ""
     """头像url"""
+
+
+class UpdateGroup(BaseModel):
+    """
+    更新群组信息
+    """
+
+    group_id: str
+    """群号"""
+    enabled: bool | None = None
+    """是否启用"""
+    close_plugins: list[str] | None = None
+    """在本群禁用的服务名列表"""
+    user_levels: dict[str, int] | None = None
+    """群内用户权限等级 {user_id: level}"""
+
+
+class FriendRequestResult(BaseModel):
+    """
+    好友请求
+    """
+
+    flag: str
+    """申请码"""
+    user_id: str
+    """申请人id"""
+    comment: str = ""
+    """申请信息"""
+    time: str = ""
+    """申请时间"""
+    ava_url: str = ""
+    """头像url"""
+
+
+class GroupRequestResult(FriendRequestResult):
+    """
+    群邀请请求
+    """
+
+    target_group: str | None = None
+    """目标群号"""
+
+
+class ReqResult(BaseModel):
+    """
+    好友与群组请求列表
+    """
+
+    friend: list[FriendRequestResult] = Field(default_factory=list)
+    """好友请求列表"""
+    group: list[GroupRequestResult] = Field(default_factory=list)
+    """群组请求列表"""
 
 
 class LeaveGroup(BaseModel):

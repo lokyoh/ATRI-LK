@@ -2,6 +2,7 @@
 
 import asyncio
 from types import SimpleNamespace
+from typing import ClassVar
 
 
 def _endpoint(router, path: str):
@@ -131,3 +132,157 @@ def test_group_detail_offline_bot_falls_back_to_empty(monkeypatch):
     assert res.data.name == ""
     assert res.data.member_count == 0
     assert res.data.max_member_count == 0
+
+
+def test_request_list_reads_persisted_friend_and_group_requests(tmp_path, monkeypatch):
+    import json
+
+    from ATRI.system.webapi.api.tabs import manage as manage_api
+    from ATRI.system.webapi.api.tabs.manage import data_source as manage_ds
+
+    monkeypatch.setattr(manage_ds, "MANAGE_DIR", tmp_path)
+    (tmp_path / "friend_add.json").write_text(
+        json.dumps(
+            {
+                "data": {
+                    "flag-f1": {
+                        "user_id": "10001",
+                        "comment": "加个好友",
+                        "time": "1700000000",
+                    }
+                }
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    (tmp_path / "group_invite.json").write_text(
+        json.dumps(
+            {
+                "data": {
+                    "flag-g1": {
+                        "user_id": "10002",
+                        "comment": "来玩(目标群123456)",
+                        "time": "1700000001",
+                    }
+                }
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+    endpoint = _endpoint(manage_api.router, "/manage/get_request_list")
+    res = asyncio.run(endpoint())
+    assert res.suc is True
+    assert len(res.data.friend) == 1
+    assert res.data.friend[0].flag == "flag-f1"
+    assert res.data.friend[0].user_id == "10001"
+    assert res.data.friend[0].comment == "加个好友"
+    assert "10001" in res.data.friend[0].ava_url
+    assert len(res.data.group) == 1
+    assert res.data.group[0].flag == "flag-g1"
+    assert res.data.group[0].target_group == "123456"
+
+
+def test_request_list_missing_files_returns_empty(tmp_path, monkeypatch):
+    from ATRI.system.webapi.api.tabs import manage as manage_api
+    from ATRI.system.webapi.api.tabs.manage import data_source as manage_ds
+
+    monkeypatch.setattr(manage_ds, "MANAGE_DIR", tmp_path)
+    endpoint = _endpoint(manage_api.router, "/manage/get_request_list")
+    res = asyncio.run(endpoint())
+    assert res.suc is True
+    assert res.data.friend == []
+    assert res.data.group == []
+
+
+def test_update_group_applies_enabled_plugins_and_levels(monkeypatch):
+    from ATRI.system.webapi.api.tabs import manage as manage_api
+    from ATRI.system.webapi.api.tabs.manage import data_source as manage_ds
+    from ATRI.system.webapi.api.tabs.manage.model import UpdateGroup
+
+    class _Config:
+        def __init__(self, disable_group=None):
+            self.disable_group = list(disable_group or [])
+
+    configs = {"农场": _Config(), "钓鱼": _Config(["123", "999"])}
+
+    class _FakeServiceTools:
+        service_list: ClassVar[dict] = configs
+
+        def __init__(self, service):
+            self.service = service
+
+        def load_service_config(self):
+            cfg = configs[self.service]
+            return _Config(cfg.disable_group)
+
+        def save_service_config(self, cfg):
+            configs[self.service] = _Config(cfg.disable_group)
+
+    calls = []
+
+    class _FakeGroupCache:
+        def is_enabled(self, group_id):
+            return True
+
+    async def fake_enabled(group_id, enabled):
+        calls.append(("enabled", group_id, enabled))
+
+    async def fake_level(group_id, user_id, level):
+        calls.append(("level", group_id, user_id, level))
+
+    monkeypatch.setattr(manage_ds, "ServiceTools", _FakeServiceTools)
+    monkeypatch.setattr(manage_ds.auth_ban, "set_group_enabled", fake_enabled)
+    monkeypatch.setattr(manage_ds.auth_ban, "set_user_level", fake_level)
+    monkeypatch.setattr(manage_ds.auth_ban, "group_cache", _FakeGroupCache())
+
+    endpoint = _endpoint(manage_api.router, "/manage/update_group")
+    res = asyncio.run(
+        endpoint(
+            UpdateGroup(
+                group_id="123",
+                enabled=False,
+                close_plugins=["农场"],
+                user_levels={"10001": 2},
+            )
+        )
+    )
+    assert res.suc is True
+    assert res.data["enabled"] is False
+    assert res.data["close_plugins"] == ["农场"]
+    assert res.data["user_levels"] == {"10001": 2}
+    assert "123" in configs["农场"].disable_group
+    assert "123" not in configs["钓鱼"].disable_group
+    assert "999" in configs["钓鱼"].disable_group
+    assert ("enabled", "123", False) in calls
+    assert ("level", "123", "10001", 2) in calls
+
+
+def test_update_group_rejects_bad_input(monkeypatch):
+    from ATRI.system.webapi.api.tabs import manage as manage_api
+    from ATRI.system.webapi.api.tabs.manage import data_source as manage_ds
+    from ATRI.system.webapi.api.tabs.manage.model import UpdateGroup
+
+    class _FakeServiceTools:
+        service_list: ClassVar[dict] = {"农场": object()}
+
+    monkeypatch.setattr(manage_ds, "ServiceTools", _FakeServiceTools)
+    endpoint = _endpoint(manage_api.router, "/manage/update_group")
+
+    empty = asyncio.run(endpoint(UpdateGroup(group_id="123")))
+    assert empty.suc is False
+    assert empty.code == 400
+
+    unknown = asyncio.run(
+        endpoint(UpdateGroup(group_id="123", close_plugins=["不存在"]))
+    )
+    assert unknown.suc is False
+    assert unknown.code == 400
+
+    negative = asyncio.run(
+        endpoint(UpdateGroup(group_id="123", user_levels={"10001": -1}))
+    )
+    assert negative.suc is False
+    assert negative.code == 400

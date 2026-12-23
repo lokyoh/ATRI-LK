@@ -16,7 +16,9 @@ from .model import (
     GroupDetail,
     GroupResult,
     LeaveGroup,
+    ReqResult,
     SendMessageParam,
+    UpdateGroup,
     UserDetail,
 )
 
@@ -96,6 +98,39 @@ async def _(
     except Exception as e:
         log.error(f"{router.prefix}/get_friend_list 调用错误:{str_traceback(e)}")
         return Result.fail(f"{type(e)}: {e}")
+
+
+@router.get(
+    "/get_request_list",
+    dependencies=[authentication()],
+    response_model=Result[ReqResult],
+    response_class=JSONResponse,
+    description="获取好友与群组请求列表",
+)
+async def _() -> Result[ReqResult]:
+    try:
+        return Result.ok(await ApiDataSource.get_request_list(), "拿到信息啦!")
+    except Exception as e:
+        log.error(f"{router.prefix}/get_request_list 调用错误:{str_traceback(e)}")
+        return Result.fail(f"发生了一点错误捏 {type(e)}: {e}")
+
+
+@router.post(
+    "/update_group",
+    dependencies=[authentication()],
+    response_model=Result[dict],
+    response_class=JSONResponse,
+    description="修改群组信息",
+)
+async def _(group: UpdateGroup) -> Result[dict]:
+    try:
+        result = await ApiDataSource.update_group(group)
+        return Result.ok(result, "已完成记录!")
+    except ValueError as e:
+        return Result.fail(str(e), 400)
+    except Exception as e:
+        log.error(f"{router.prefix}/update_group 调用错误:{str_traceback(e)}")
+        return Result.fail(f"发生了一点错误捏 {type(e)}: {e}")
 
 
 @router.post(

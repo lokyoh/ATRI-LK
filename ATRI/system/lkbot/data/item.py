@@ -50,8 +50,12 @@ class Item:
             for check in self._using_funcs.checks:
                 item_funcs.exec_check(check, user_data)
             user_data.item_num_change(self._name, -1)
-            for func in self._using_funcs.funcs:
-                func_message.text(item_funcs.exec_func(func, user_data))
+            try:
+                for func in self._using_funcs.funcs:
+                    func_message.text(item_funcs.exec_func(func, user_data))
+            except ConditionNotMet:
+                user_data.item_num_change(self._name, 1)
+                raise
         except ConditionNotMet as e:
             return func_message.text(f"{e.prompt}")
         return func_message

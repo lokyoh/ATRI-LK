@@ -1,4 +1,6 @@
+import json
 import re
+from datetime import datetime
 from pathlib import Path
 from random import choice
 
@@ -13,14 +15,18 @@ from .config import config
 from .data.item import items
 from .data.item_func import item_funcs, register_core_func
 from .data.load_item import auto_load_items
-from .data.shop import shops
-from .data.user import UserData, users
+from .data.shop import PURCHASE_PERIOD_LABELS, shops
+from .data.user import PERMANENT_PURCHASE_PERIOD, UserData, users
 from .tools.get_pic import set_local_image_func
 
 PLUGIN_VERSION = "0.12.1"
 """lkbot插件版本"""
 PLUGIN_DIR = Path(".") / "data" / "plugins" / "lkbot"
 """lkbot插件数据路径"""
+
+
+def _purchase_limit_key(shop_name: str, item_name: str) -> str:
+    return json.dumps([shop_name, item_name], ensure_ascii=False)
 
 
 class BaseFunc:
@@ -76,22 +82,70 @@ class BaseFunc:
     ) -> str:
         """用户从商店购买物品,注意数据保护及保存"""
         shop = shops.get_shop_by_name(shop_name)
+        if shop is None:
+            return f"找不到商店 {shop_name}"
         index = shop.get_goods_index(item_name)
+        if index is None:
+            return f"找不到商品 {item_name}"
         price = shop.get_goods_price_by_index(index)
         coin_type = shop.get_goods_coin_type_by_index(index)
+        limit = shop.get_goods_limit_by_index(index)
+        if limit is None:
+            return f"错误，请反馈:\n商品 `{item_name}` 的限购数据缺失"
+        period_limits = shop.get_goods_period_limits_by_index(index)
+        if period_limits is None:
+            return f"错误，请反馈:\n商品 `{item_name}` 的周期限购数据缺失"
+        now = datetime.now()
+        limit_key = _purchase_limit_key(shop_name, item_name)
+        active_periods: list[str] = []
+        if limit > 0:
+            used = user_data.get_purchase_count(
+                limit_key, PERMANENT_PURCHASE_PERIOD, now
+            )
+            if used >= limit:
+                return f"永久限购 {limit} 个，你已购买 {used} 个，无法继续购买"
+            if used + num > limit:
+                return (
+                    f"永久限购 {limit} 个，你已购买 {used} 个，"
+                    f"本次最多还能购买 {limit - used} 个"
+                )
+            active_periods.append(PERMANENT_PURCHASE_PERIOD)
+        for period, period_limit in period_limits.items():
+            if period_limit <= 0:
+                continue
+            active_periods.append(period)
+            used = user_data.get_purchase_count(limit_key, period, now)
+            label = PURCHASE_PERIOD_LABELS[period]
+            if used >= period_limit:
+                return (
+                    f"{label}限购 {period_limit} 个，你已购买 {used} 个，请下个周期再来"
+                )
+            if used + num > period_limit:
+                return (
+                    f"{label}限购 {period_limit} 个，你已购买 {used} 个，"
+                    f"本次最多还能购买 {period_limit - used} 个"
+                )
         money = price * num
         if coin_type == "ATRI币":
-            if user_data.money_change(-money):
-                self.item_change_func(user_data, item_name, num)
-                return f"购买 {item_name}*{num} 成功，共花费{money}ATRI币，你还有{user_data.money}ATRI币"
-            return f"ATRI币不足，需要{money}ATRI币，而你只有{user_data.money}ATRI币"
+            if not user_data.money_change(-money):
+                return f"ATRI币不足，需要{money}ATRI币，而你只有{user_data.money}ATRI币"
+            if not self.item_change_func(user_data, item_name, num):
+                user_data.money_change(money)
+                return f"购买 {item_name}*{num} 失败，已退还{money}ATRI币"
+            if active_periods:
+                user_data.record_purchase(limit_key, active_periods, num, now)
+            return f"购买 {item_name}*{num} 成功，共花费{money}ATRI币，你还有{user_data.money}ATRI币"
         else:
             if not items.has_item(coin_type):
                 return f"错误，请反馈:\n找不到交易货币`{coin_type}`"
-            if self.item_change_func(user_data, coin_type, -money):
-                self.item_change_func(user_data, item_name, num)
-                return f"购买 {item_name}*{num} 成功，共花费{money}{coin_type}，你还有{user_data.backpack.get_item_stack(coin_type).meta.num}{coin_type}"
-            return f"{coin_type}不足，需要{money}{coin_type}，而你只有{user_data.backpack.get_item_stack(coin_type).meta.num}{coin_type}"
+            if not self.item_change_func(user_data, coin_type, -money):
+                return f"{coin_type}不足，需要{money}{coin_type}，而你只有{user_data.backpack.get_item_stack(coin_type).meta.num}{coin_type}"
+            if not self.item_change_func(user_data, item_name, num):
+                self.item_change_func(user_data, coin_type, money)
+                return f"购买 {item_name}*{num} 失败，已退还{money}{coin_type}"
+            if active_periods:
+                user_data.record_purchase(limit_key, active_periods, num, now)
+            return f"购买 {item_name}*{num} 成功，共花费{money}{coin_type}，你还有{user_data.backpack.get_item_stack(coin_type).meta.num}{coin_type}"
 
     def buy_item(self, user_id: str, shop_name: str, item_name: str, num: int) -> str:
         """用户从商店购买物品,包装后的方法,推荐处理流程少使用"""

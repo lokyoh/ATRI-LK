@@ -68,6 +68,19 @@ def load_shops(shop_file: Path):
             log.warning(f"{shop_file}-{key}无效商店配置:\n{str_traceback(e)}")
 
 
+def _add_goods_from_config(item: Item, shop_data: dict):
+    shops.get_shop_by_name(shop_data["name"]).add_goods(
+        item,
+        shop_data["price"],
+        shop_data["type"],
+        shop_data.get("limit", 0),
+        daily_limit=shop_data.get("daily_limit", 0),
+        weekly_limit=shop_data.get("weekly_limit", 0),
+        monthly_limit=shop_data.get("monthly_limit", 0),
+        yearly_limit=shop_data.get("yearly_limit", 0),
+    )
+
+
 def load_items(item_file: Path):
     """加载指定文件中的物品数据"""
     items_data: dict = yaml.safe_load(item_file.read_bytes())
@@ -87,14 +100,10 @@ def load_items(item_file: Path):
             shop_data = data.get("shop", None)
             if shop_data:
                 if type(shop_data) is dict:
-                    shops.get_shop_by_name(shop_data["name"]).add_goods(
-                        item, shop_data["price"], shop_data["type"]
-                    )
+                    _add_goods_from_config(item, shop_data)
                 else:
                     for sd in shop_data:
-                        shops.get_shop_by_name(sd["name"]).add_goods(
-                            item, sd["price"], sd["type"]
-                        )
+                        _add_goods_from_config(item, sd)
         except Exception as e:
             log.error(f"{item_file}-{key}无效物品配置:\n{str_traceback(e)}")
 

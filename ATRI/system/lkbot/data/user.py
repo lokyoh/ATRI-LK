@@ -15,6 +15,80 @@ from .system import lk_data
 
 user_level_manager = LvlManager(10, 1.5)
 
+PERMANENT_PURCHASE_PERIOD = "permanent"
+"""按用户永久累计的限购周期。"""
+
+USERINFO_TABLE_CONTENT = """
+ID          TEXT PRIMARY KEY,
+NAME        TEXT NOT NULL,
+EXP         INTEGER DEFAULT 0,
+MONEY       INTEGER DEFAULT 0,
+LASTSIGN    TEXT DEFAULT '2000-01-01',
+SIGNDAYS    INTEGER DEFAULT 0,
+BACKPACK    TEXT DEFAULT '{}',
+LOVE        INTEGER DEFAULT 0,
+EXPMUL      INTEGER DEFAULT 100,
+EXPMULCOUNT INTEGER DEFAULT 0,
+LOVEMUL     INTEGER DEFAULT 100,
+LOVEMULCOUNT    INTEGER DEFAULT 0,
+PURCHASE_LIMITS TEXT DEFAULT '{}'
+"""
+
+
+def purchase_period_key(period: str, now: datetime | None = None) -> str:
+    """返回指定周期的当前锚点，锚点变化即视为进入下一个周期。"""
+    current = now or datetime.now()
+    if period == "daily":
+        return current.strftime("%Y-%m-%d")
+    if period == "weekly":
+        iso = current.isocalendar()
+        return f"{iso.year}-W{iso.week:02d}"
+    if period == "monthly":
+        return current.strftime("%Y-%m")
+    if period == "yearly":
+        return current.strftime("%Y")
+    raise ValueError(f"未知限购周期: {period}")
+
+
+def migrate_userinfo_table(connection, version: int) -> None:
+    """升级 USERINFO 表，保留已有用户数据。"""
+    cursor = connection.cursor()
+    if version < 1:
+        cursor.execute("ALTER TABLE `USERINFO` ADD COLUMN `EXPMUL` INTEGER DEFAULT 100")
+        cursor.execute(
+            "ALTER TABLE `USERINFO` ADD COLUMN `EXPMULCOUNT` INTEGER DEFAULT 0"
+        )
+        cursor.execute(
+            "ALTER TABLE `USERINFO` ADD COLUMN `LOVEMUL` INTEGER DEFAULT 100"
+        )
+        cursor.execute(
+            "ALTER TABLE `USERINFO` ADD COLUMN `LOVEMULCOUNT` INTEGER DEFAULT 0"
+        )
+        connection.commit()
+    if version < 2:
+        cursor.execute("DROP TABLE IF EXISTS `USERINFO_NEW`")
+        cursor.execute(f"CREATE TABLE `USERINFO_NEW` ({USERINFO_TABLE_CONTENT})")
+        cursor.execute(
+            """
+            INSERT INTO `USERINFO_NEW` (
+                ID, NAME, EXP, MONEY, LASTSIGN, SIGNDAYS, BACKPACK,
+                LOVE, EXPMUL, EXPMULCOUNT, LOVEMUL, LOVEMULCOUNT
+            )
+            SELECT CAST(ID AS TEXT), NAME, EXP, MONEY, LASTSIGN, SIGNDAYS,
+                   BACKPACK, LOVE, EXPMUL, EXPMULCOUNT, LOVEMUL, LOVEMULCOUNT
+            FROM `USERINFO`
+            """
+        )
+        cursor.execute("DROP TABLE `USERINFO`")
+        cursor.execute("ALTER TABLE `USERINFO_NEW` RENAME TO `USERINFO`")
+    elif version < 3:
+        cursor.execute(
+            "ALTER TABLE `USERINFO` ADD COLUMN `PURCHASE_LIMITS` TEXT DEFAULT '{}'"
+        )
+    cursor.close()
+    connection.commit()
+    log.info("用户数据表升级完成")
+
 
 class UserData:
     """
@@ -45,6 +119,15 @@ class UserData:
             self.exp_mul_count = data[9]
             self.love_mul = data[10]
             self.love_mul_count = data[11]
+            try:
+                purchase_limits = (
+                    json.loads(data[12]) if len(data) > 12 and data[12] else {}
+                )
+            except (TypeError, json.JSONDecodeError):
+                purchase_limits = {}
+            self.purchase_limits = (
+                purchase_limits if isinstance(purchase_limits, dict) else {}
+            )
         else:
             self.exp = 0
             self.money = 0
@@ -56,6 +139,7 @@ class UserData:
             self.exp_mul_count = 0
             self.love_mul = 100
             self.love_mul_count = 0
+            self.purchase_limits = {}
         self.lvl = user_level_manager.to_lvl(self.exp)
         self.left_exp = user_level_manager.get_left_exp(self.exp, self.lvl)
         self.extra = {}
@@ -121,7 +205,7 @@ class UserData:
         return True
 
     def exp_mul_change(self, exp_mul: int, times: int):
-        if self.exp_mul != 100 and self.love_mul != exp_mul and self.exp_mul_count != 0:
+        if self.exp_mul != 100 and self.exp_mul != exp_mul and self.exp_mul_count != 0:
             return False
         self.exp_mul = exp_mul
         self.exp_mul_count += times
@@ -143,6 +227,48 @@ class UserData:
             f"用户{self.id}好感倍率次数变化{times},现值{self.love_mul}*{self.love_mul_count}"
         )
         return True
+
+    def get_purchase_count(
+        self, key: str, period: str, now: datetime | None = None
+    ) -> int:
+        """返回用户在指定商品、当前周期内已购买的数量。"""
+        item_usage = self.purchase_limits.get(key)
+        if not isinstance(item_usage, dict):
+            return 0
+        record = item_usage.get(period)
+        if not isinstance(record, dict):
+            return 0
+        if period != PERMANENT_PURCHASE_PERIOD and record.get(
+            "period"
+        ) != purchase_period_key(period, now):
+            return 0
+        count = record.get("count", 0)
+        if isinstance(count, bool) or not isinstance(count, int | float):
+            return 0
+        return max(0, int(count))
+
+    def record_purchase(
+        self,
+        key: str,
+        periods: list[str] | tuple[str, ...],
+        num: int,
+        now: datetime | None = None,
+    ) -> None:
+        """记录一次成功购买，按周期累计数量。"""
+        item_usage = self.purchase_limits.get(key)
+        if not isinstance(item_usage, dict):
+            item_usage = {}
+        self.purchase_limits[key] = item_usage
+        for period in periods:
+            used = self.get_purchase_count(key, period, now)
+            if period == PERMANENT_PURCHASE_PERIOD:
+                item_usage[period] = {"count": used + num}
+            else:
+                item_usage[period] = {
+                    "period": purchase_period_key(period, now),
+                    "count": used + num,
+                }
+        self._modify = True
 
     def save_user_data(self):
         """保存用户数据"""
@@ -189,58 +315,9 @@ class Users:
         self.user_lock = GroupLock()
         self._ids = {}
         self._names = []
-        table_content = """
-ID          TEXT PRIMARY KEY,
-NAME        TEXT NOT NULL,
-EXP         INTEGER DEFAULT 0,
-MONEY       INTEGER DEFAULT 0,
-LASTSIGN    TEXT DEFAULT '2000-01-01',
-SIGNDAYS    INTEGER DEFAULT 0,
-BACKPACK    TEXT DEFAULT '{}',
-LOVE        INTEGER DEFAULT 0,
-EXPMUL      INTEGER DEFAULT 100,
-EXPMULCOUNT INTEGER DEFAULT 0,
-LOVEMUL     INTEGER DEFAULT 100,
-LOVEMULCOUNT    INTEGER DEFAULT 0
-"""
-
-        def update_db(connection, version):
-            cursor = connection.cursor()
-            if version < 1:
-                cursor.execute(
-                    "ALTER TABLE `USERINFO` ADD COLUMN `EXPMUL` INTEGER DEFAULT 100"
-                )
-                cursor.execute(
-                    "ALTER TABLE `USERINFO` ADD COLUMN `EXPMULCOUNT` INTEGER DEFAULT 0"
-                )
-                cursor.execute(
-                    "ALTER TABLE `USERINFO` ADD COLUMN `LOVEMUL` INTEGER DEFAULT 100"
-                )
-                cursor.execute(
-                    "ALTER TABLE `USERINFO` ADD COLUMN `LOVEMULCOUNT` INTEGER DEFAULT 0"
-                )
-                connection.commit()
-            if version < 2:
-                cursor.execute("DROP TABLE IF EXISTS `USERINFO_NEW`")
-                cursor.execute(f"CREATE TABLE `USERINFO_NEW` ({table_content})")
-                cursor.execute(
-                    """
-                    INSERT INTO `USERINFO_NEW` (
-                        ID, NAME, EXP, MONEY, LASTSIGN, SIGNDAYS, BACKPACK,
-                        LOVE, EXPMUL, EXPMULCOUNT, LOVEMUL, LOVEMULCOUNT
-                    )
-                    SELECT CAST(ID AS TEXT), NAME, EXP, MONEY, LASTSIGN, SIGNDAYS,
-                           BACKPACK, LOVE, EXPMUL, EXPMULCOUNT, LOVEMUL, LOVEMULCOUNT
-                    FROM `USERINFO`
-                    """
-                )
-                cursor.execute("DROP TABLE `USERINFO`")
-                cursor.execute("ALTER TABLE `USERINFO_NEW` RENAME TO `USERINFO`")
-            cursor.close()
-            connection.commit()
-            log.info("用户数据表升级完成")
-
-        self.sql = lk_db.get_table("USERINFO", table_content, 2, update_db)
+        self.sql = lk_db.get_table(
+            "USERINFO", USERINFO_TABLE_CONTENT, 3, migrate_userinfo_table
+        )
 
         def migrate_secret_table(connection, version):
             if version < 1:
@@ -528,7 +605,7 @@ LOVEMULCOUNT    INTEGER DEFAULT 0
     def load_user_data(self, user_id) -> UserData:
         user_id = self.resolve_user_id(user_id)
         content = self.sql.select(
-            "ID, NAME, EXP, MONEY, LASTSIGN, SIGNDAYS, BACKPACK, LOVE, EXPMUL, EXPMULCOUNT, LOVEMUL, LOVEMULCOUNT",
+            "ID, NAME, EXP, MONEY, LASTSIGN, SIGNDAYS, BACKPACK, LOVE, EXPMUL, EXPMULCOUNT, LOVEMUL, LOVEMULCOUNT, PURCHASE_LIMITS",
             {"ID": str(user_id)},
         )
         return UserData(content[0], 0)
@@ -548,6 +625,7 @@ LOVEMULCOUNT    INTEGER DEFAULT 0
                     "EXPMULCOUNT",
                     "LOVEMUL",
                     "LOVEMULCOUNT",
+                    "PURCHASE_LIMITS",
                 ),
                 (
                     user_data.name,
@@ -561,6 +639,7 @@ LOVEMULCOUNT    INTEGER DEFAULT 0
                     user_data.exp_mul_count,
                     user_data.love_mul,
                     user_data.love_mul_count,
+                    json.dumps(user_data.purchase_limits, ensure_ascii=False),
                 ),
             ),
             {"ID": user_data.id},

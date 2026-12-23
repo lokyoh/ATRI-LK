@@ -2,6 +2,14 @@ from ATRI.log import log
 
 from .item import Item, items
 
+PURCHASE_PERIOD_LABELS = {
+    "daily": "每日",
+    "weekly": "每周",
+    "monthly": "每月",
+    "yearly": "每年",
+}
+"""按用户累计的限购周期及展示文案。"""
+
 
 class Shop:
     """商店"""
@@ -13,6 +21,7 @@ class Shop:
         self._goods_price = []
         self._goods_coin_type = []
         self._goods_limit = []
+        self._goods_period_limits = []
 
     def add_goods(
         self,
@@ -20,13 +29,21 @@ class Shop:
         price: int,
         coin_type: str = "ATRI币",
         limit: int = 0,
+        daily_limit: int = 0,
+        weekly_limit: int = 0,
+        monthly_limit: int = 0,
+        yearly_limit: int = 0,
     ):
         """
         添加商品:
         item_name: 物品名
         price: 价格
         coin_type: 货币类型
-        limit: 购买数量限制
+        limit: 每人永久累计购买数量上限
+        daily_limit: 每人每日累计限购
+        weekly_limit: 每人每周累计限购
+        monthly_limit: 每人每月累计限购
+        yearly_limit: 每人每年累计限购
         """
         if type(item_name) is Item:
             item_name = item_name.get_item_name()
@@ -49,10 +66,24 @@ class Shop:
                 f"{self._name} 在添加物品时出现错误:物品 {item_name} 的购买数量限制 {limit} 非法"
             )
             return self
+        period_limits = {
+            "daily": daily_limit,
+            "weekly": weekly_limit,
+            "monthly": monthly_limit,
+            "yearly": yearly_limit,
+        }
+        for period, period_limit in period_limits.items():
+            if period_limit < 0:
+                log.error(
+                    f"{self._name} 在添加物品时出现错误:物品 {item_name} 的"
+                    f"{PURCHASE_PERIOD_LABELS[period]}限购 {period_limit} 非法"
+                )
+                return self
         self._goods_list.append(item_name)
         self._goods_price.append(price)
         self._goods_coin_type.append(coin_type)
         self._goods_limit.append(limit)
+        self._goods_period_limits.append(period_limits)
         return self
 
     def get_shop_name(self) -> str:
@@ -67,6 +98,12 @@ class Shop:
         """通过索引值获取物品购买数量限制"""
         if 0 <= index < len(self._goods_limit):
             return self._goods_limit[index]
+        return None
+
+    def get_goods_period_limits_by_index(self, index: int) -> dict[str, int] | None:
+        """通过索引值获取物品按用户累计的周期限购"""
+        if 0 <= index < len(self._goods_period_limits):
+            return dict(self._goods_period_limits[index])
         return None
 
     def get_goods_index(self, item_name: str) -> int | None:
@@ -97,6 +134,7 @@ class Shop:
         self._goods_price.clear()
         self._goods_coin_type.clear()
         self._goods_limit.clear()
+        self._goods_period_limits.clear()
 
     def get_shop_info(self) -> str:
         """获取商店简介"""

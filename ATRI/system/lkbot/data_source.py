@@ -11,7 +11,7 @@ from ATRI.message import (
 )
 
 from .data.item import items
-from .data.shop import shops
+from .data.shop import PURCHASE_PERIOD_LABELS, shops
 from .data.user import user_level_manager, users
 from .util import UserInfoEvent, lk_util, user_info_events
 
@@ -164,9 +164,16 @@ class LKBot:
                 j += 1
             i += 1
             index = shop.get_goods_index(item_name)
-            limit = str(shop.get_goods_limit_by_index(index))
-            if limit == "0":
-                limit = "无限制"
+            purchase_limit = shop.get_goods_limit_by_index(index)
+            period_limits = shop.get_goods_period_limits_by_index(index) or {}
+            limit_parts = []
+            if purchase_limit:
+                limit_parts.append(f"永久{purchase_limit}")
+            for period, label in PURCHASE_PERIOD_LABELS.items():
+                period_limit = period_limits.get(period, 0)
+                if period_limit > 0:
+                    limit_parts.append(f"{label}{period_limit}")
+            limit = " / ".join(limit_parts) if limit_parts else "无限制"
             item_labe = (
                 item_name
                 if mtype != 1

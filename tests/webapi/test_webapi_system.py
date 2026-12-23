@@ -42,6 +42,19 @@ def test_backup_and_scheduler_routes_registered():
         assert path in scheduler_paths, path
 
 
+def test_duplicate_nb_config_and_run_time_routes_removed():
+    from ATRI.system.webapi.api.tabs.dashboard import router as dashboard
+    from ATRI.system.webapi.api.tabs.main import router as main
+
+    main_paths = {getattr(route, "path", "") for route in main.routes}
+    dashboard_paths = {getattr(route, "path", "") for route in dashboard.routes}
+    assert "/main/get_nb_config" not in main_paths
+    assert "/main/get_run_time" not in main_paths
+    assert "/main/get_nb_data" in main_paths
+    assert "/dashboard/get_nonebot_config" in dashboard_paths
+    assert "/dashboard/get_dashboard_config" not in dashboard_paths
+
+
 def test_agent_memory_and_telemetry_routes_registered():
     from ATRI.system.webapi.api.tabs.agent import router
 

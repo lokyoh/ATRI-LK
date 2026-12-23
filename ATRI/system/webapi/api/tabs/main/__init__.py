@@ -4,7 +4,6 @@ from collections.abc import Callable
 import nonebot
 from fastapi import APIRouter
 from fastapi.responses import JSONResponse
-from nonebot.config import Config
 from starlette.websockets import WebSocket
 
 from ATRI.auth import ban as auth_ban
@@ -145,29 +144,6 @@ async def _(bot_id: str) -> Result[dict[str, int]]:
 async def _() -> Result[NonebotData]:
     global run_time
     return Result.ok(NonebotData(config=driver.config, run_time=int(run_time)))
-
-
-@router.get(
-    "/get_nb_config",
-    dependencies=[authentication()],
-    response_model=Result[Config],
-    response_class=JSONResponse,
-    description="获取nb配置",
-)
-async def _() -> Result[Config]:
-    return Result.ok(driver.config)
-
-
-@router.get(
-    "/get_run_time",
-    dependencies=[authentication()],
-    response_model=Result[int],
-    response_class=JSONResponse,
-    description="获取nb运行时间",
-)
-async def _() -> Result[int]:
-    global run_time
-    return Result.ok(int(run_time))
 
 
 @router.get(

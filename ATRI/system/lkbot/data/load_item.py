@@ -1,4 +1,3 @@
-import os
 from pathlib import Path
 
 import yaml
@@ -68,8 +67,8 @@ def load_shops(shop_file: Path):
             log.warning(f"{shop_file}-{key}无效商店配置:\n{str_traceback(e)}")
 
 
-def _add_goods_from_config(item: Item, shop_data: dict):
-    shops.get_shop_by_name(shop_data["name"]).add_goods(
+def _add_goods_from_config(item: Item, shop: Shop, shop_data: dict):
+    shop.add_goods(
         item,
         shop_data["price"],
         shop_data["type"],
@@ -99,20 +98,39 @@ def load_items(item_file: Path):
             # 商品注册(可选)
             shop_data = data.get("shop", None)
             if shop_data:
-                if type(shop_data) is dict:
-                    _add_goods_from_config(item, shop_data)
+                shop_entries = [shop_data] if isinstance(shop_data, dict) else shop_data
+                resolved_shops = []
+                missing_shop = None
+                for sd in shop_entries:
+                    shop_name = sd.get("name")
+                    shop = shops.get_shop_by_name(shop_name)
+                    if shop is None:
+                        missing_shop = shop_name
+                        break
+                    resolved_shops.append((shop, sd))
+                if missing_shop is not None:
+                    log.error(
+                        f"物品 {item.get_item_name()} 引用了不存在的商店 {missing_shop}，"
+                        "已标记为不可购买"
+                    )
                 else:
-                    for sd in shop_data:
-                        _add_goods_from_config(item, sd)
+                    for shop, sd in resolved_shops:
+                        _add_goods_from_config(item, shop, sd)
         except Exception as e:
             log.error(f"{item_file}-{key}无效物品配置:\n{str_traceback(e)}")
 
 
+def _yaml_files(path: Path) -> list[Path]:
+    return sorted(
+        child
+        for child in path.iterdir()
+        if child.is_file() and child.suffix.lower() in {".yml", ".yaml"}
+    )
+
+
 def auto_load_items():
     """自动加载本地文件上的商店与物品数据"""
-    shop_files = os.listdir(SHOP_PATH)
-    for shop_file in shop_files:
-        load_shops(SHOP_PATH / shop_file)
-    item_files = os.listdir(ITEM_PATH)
-    for item_file in item_files:
-        load_items(ITEM_PATH / item_file)
+    for shop_file in _yaml_files(SHOP_PATH):
+        load_shops(shop_file)
+    for item_file in _yaml_files(ITEM_PATH):
+        load_items(item_file)

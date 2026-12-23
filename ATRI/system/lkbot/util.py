@@ -29,6 +29,15 @@ def _purchase_limit_key(shop_name: str, item_name: str) -> str:
     return json.dumps([shop_name, item_name], ensure_ascii=False)
 
 
+def _validate_num(num: int, allow_all: bool = False) -> None:
+    if isinstance(num, bool) or not isinstance(num, int):
+        raise ValueError("数量错误")
+    if allow_all and num == -1:
+        return
+    if num <= 0:
+        raise ValueError("数量错误")
+
+
 class BaseFunc:
     """lk插件的实用工具，用于其他插件使用lk插件提供的服务"""
 
@@ -81,6 +90,7 @@ class BaseFunc:
         self, user_data: UserData, shop_name: str, item_name: str, num: int
     ) -> str:
         """用户从商店购买物品,注意数据保护及保存"""
+        _validate_num(num)
         shop = shops.get_shop_by_name(shop_name)
         if shop is None:
             return f"找不到商店 {shop_name}"
@@ -154,14 +164,13 @@ class BaseFunc:
 
     def sell_item_func(self, user_data: UserData, item_name: str, num: int) -> str:
         """用户回收(出售)物品,注意数据保护及保存"""
+        _validate_num(num, allow_all=True)
         item = items.get_item_by_name(item_name)
         backpack = user_data.backpack
         if backpack.bp_has_item(item_name):
             item_stack = backpack.get_item_stack(item_name)
             if num == -1:
                 num = item_stack.meta.num
-            elif num < -1 or num == 0:
-                raise ValueError("数量错误")
             if not self.item_change_func(user_data, item_name, -num):
                 item_num = item_stack.meta.num
                 return f"物品 {item_name} 数量不足{num}个，你只有{item_num}个"
@@ -181,6 +190,7 @@ class BaseFunc:
         user_data: UserData, item_name: str, num: int
     ) -> tuple[bool, str]:
         """用户使用物品,注意数据保护及保存"""
+        _validate_num(num, allow_all=True)
         item = items.get_item_by_name(item_name)
         if not item.item_can_use():
             return False, f"物品 {item_name} 不能使用"

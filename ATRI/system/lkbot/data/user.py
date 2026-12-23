@@ -196,12 +196,12 @@ class UserData:
     def item_num_change(self, item_name: str, num: int) -> bool:
         """修改指定用户指定物品的数量"""
         item_stack = self.backpack.get_item_stack(item_name)
-        num += item_stack.meta.num
-        if num < 0:
+        new_num = num + item_stack.meta.num
+        if new_num < 0:
             return False
-        item_stack.meta.num = num
+        item_stack.meta.num = new_num
         self.backpack.set_item_with_stack(item_stack)
-        log.debug(f"用户{self.id}的物品`{item_name}`数量变化{num},现值{num}")
+        log.debug(f"用户{self.id}的物品`{item_name}`数量变化{num},现值{new_num}")
         return True
 
     def exp_mul_change(self, exp_mul: int, times: int):

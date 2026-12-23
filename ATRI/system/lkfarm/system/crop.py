@@ -11,7 +11,7 @@ from ATRI.exceptions import str_traceback
 from ATRI.log import log
 from ATRI.system.lkapi.entity.item import Item, ItemType, items
 
-from .farm_shop import farm_shop
+from .farm_shop import farm_shop, get_farm_shop_info
 from .lucky import get_drop_chance
 from .season import Month, Season
 
@@ -86,7 +86,6 @@ def load_crop_data(loader_name: str, path: Path):
     global crop_data_list
     crop_dirs = os.listdir(path)
     crop_count = 0
-    shop_count = 0
     for crop_dir in crop_dirs:
         try:
             conf = yaml.safe_load((path / crop_dir / "data.yml").read_bytes())
@@ -123,15 +122,25 @@ def load_crop_data(loader_name: str, path: Path):
                 items.register(seed).register(crop).register(crop2).register(
                     crop3
                 ).register(crop4)
-            if (
-                crop_data.growable(date.today().month)
-                and crop_data.get_seed_price() != 0
-            ):
-                farm_shop.add_goods(seed, crop_data.get_seed_price())
-                shop_count += 1
             crop_data_list[crop_name] = crop_data
             crop_count += 1
         except Exception as e:
             log.error(f"加载作物失败:\n{str_traceback(e)}")
     log.success(f"{loader_name}共加载{crop_count}种作物")
-    log.success(f"{loader_name}共有{shop_count}种作物上架商店")
+
+
+def refresh_seed_shop(month: int | None = None) -> int:
+    """按当前（或指定）月份重建种子商店，返回上架种子数量。"""
+    from .fertilizer import add_fertilizer_to_shop
+
+    month = month if month is not None else date.today().month
+    farm_shop.clear_goods()
+    add_fertilizer_to_shop()
+    shop_count = 0
+    for name, crop_data in crop_data_list.items():
+        if crop_data.growable(month) and crop_data.get_seed_price() != 0:
+            seed_name = name if crop_data.crop_is_seed() else f"{name}种子"
+            farm_shop.add_goods(seed_name, crop_data.get_seed_price())
+            shop_count += 1
+    farm_shop.set_shop_info(get_farm_shop_info(month))
+    return shop_count

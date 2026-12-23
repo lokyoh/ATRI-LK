@@ -28,10 +28,16 @@ from ATRI.utils.datetime import date_fromtimestamp, today
 from ATRI.utils.sqlite import DataBase
 
 from . import config, plugin
-from .system.crop import CropData, Month, Season, crop_data_list, load_crop_data
-from .system.farm_shop import farm_shop, get_farm_shop_info
+from .system.crop import (
+    Month,
+    Season,
+    crop_data_list,
+    load_crop_data,
+    refresh_seed_shop,
+)
+from .system.farm_shop import farm_shop
 from .system.farm_user import UserFarmData, get_user_farm_data, user_farm_datas
-from .system.fertilizer import add_fertilizer_to_shop, load_fertilizer_data
+from .system.fertilizer import load_fertilizer_data
 from .system.forecast import weather_forecast
 from .system.lucky import format_lucky
 from .system.weather import get_weather
@@ -54,8 +60,8 @@ FARM_TEMP_PATH = TEMP_DIR / "farm"
 def lkfarm_item_loading():
     farm_shop.clear_goods()
     load_fertilizer_data()
-    add_fertilizer_to_shop()
     load_crop_data("Core", FARM_RES_PATH / "Crop")
+    refresh_seed_shop()
     shops.register(farm_shop)
 
 
@@ -78,20 +84,9 @@ def lkfarm_farm_daily_update():
 
     daily_up_date()
     db.disconnect()
-    month = today().month
-    if today().day == 1 and month % 3 == 0:
-        log.info("开始更新种子商店")
-        farm_shop.clear_goods()
-        add_fertilizer_to_shop()
-        for name in crop_data_list:
-            crop_data: CropData = crop_data_list[name]
-            if crop_data.growable(month) and crop_data.get_seed_price() != 0:
-                farm_shop.add_goods(
-                    name if crop_data.crop_is_seed() else f"{name}种子",
-                    crop_data.get_seed_price(),
-                )
-        farm_shop.set_shop_info(get_farm_shop_info())
-        log.success(f"种子商店更新完成，共{len(farm_shop.get_goods_list())}种子上架")
+    log.info("开始更新种子商店")
+    seed_count = refresh_seed_shop(today().month)
+    log.success(f"种子商店更新完成，共{seed_count}种子上架")
     log.success("农场数据更新成功")
 
 

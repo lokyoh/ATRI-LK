@@ -122,12 +122,14 @@ class ApiDataSource:
             friend_count=identity.friend_count,
         )
         bot_info.day_call = await ServiceStatistics.filter(
-            created_at__gte=now - timedelta(hours=now.hour, minutes=now.minute),
+            created_at__gte=now
+            - timedelta(hours=now.hour, minutes=now.minute, seconds=now.second),
             bot_id=bot.self_id,
         ).count()
         bot_info.received_messages = await MessageStatistics.filter(
             bot_id=bot_info.self_id,
-            created_at__gte=now - timedelta(hours=now.hour, minutes=now.minute),
+            created_at__gte=now
+            - timedelta(hours=now.hour, minutes=now.minute, seconds=now.second),
         ).count()
         bot_info.connect_time = bot_live.get(bot.self_id) or 0
         if bot_info.connect_time:
@@ -165,14 +167,16 @@ class ApiDataSource:
             query = query.filter(bot_id=bot_id)
         chat_all_count = await query.annotate().count()
         chat_day_count = await query.filter(
-            created_at__gte=now - timedelta(hours=now.hour, minutes=now.minute)
+            created_at__gte=now
+            - timedelta(hours=now.hour, minutes=now.minute, seconds=now.second)
         ).count()
         query = ServiceStatistics
         if bot_id:
             query = query.filter(bot_id=bot_id)
         call_all_count = await query.annotate().count()
         call_day_count = await query.filter(
-            created_at__gte=now - timedelta(hours=now.hour, minutes=now.minute)
+            created_at__gte=now
+            - timedelta(hours=now.hour, minutes=now.minute, seconds=now.second)
         ).count()
         return QueryChatCallCount(
             chat_num=chat_all_count,
@@ -198,27 +202,35 @@ class ApiDataSource:
         if bot_id:
             query = query.filter(bot_id=bot_id)
         chat_week_count = await query.filter(
-            created_at__gte=now - timedelta(days=7, hours=now.hour, minutes=now.minute)
+            created_at__gte=now
+            - timedelta(days=7, hours=now.hour, minutes=now.minute, seconds=now.second)
         ).count()
         chat_month_count = await query.filter(
-            created_at__gte=now - timedelta(days=30, hours=now.hour, minutes=now.minute)
+            created_at__gte=now
+            - timedelta(days=30, hours=now.hour, minutes=now.minute, seconds=now.second)
         ).count()
         chat_year_count = await query.filter(
             created_at__gte=now
-            - timedelta(days=365, hours=now.hour, minutes=now.minute)
+            - timedelta(
+                days=365, hours=now.hour, minutes=now.minute, seconds=now.second
+            )
         ).count()
         query = ServiceStatistics
         if bot_id:
             query = query.filter(bot_id=bot_id)
         call_week_count = await query.filter(
-            created_at__gte=now - timedelta(days=7, hours=now.hour, minutes=now.minute)
+            created_at__gte=now
+            - timedelta(days=7, hours=now.hour, minutes=now.minute, seconds=now.second)
         ).count()
         call_month_count = await query.filter(
-            created_at__gte=now - timedelta(days=30, hours=now.hour, minutes=now.minute)
+            created_at__gte=now
+            - timedelta(days=30, hours=now.hour, minutes=now.minute, seconds=now.second)
         ).count()
         call_year_count = await query.filter(
             created_at__gte=now
-            - timedelta(days=365, hours=now.hour, minutes=now.minute)
+            - timedelta(
+                days=365, hours=now.hour, minutes=now.minute, seconds=now.second
+            )
         ).count()
         return AllChatAndCallCount(
             chat_week=chat_week_count,
@@ -240,7 +252,9 @@ class ApiDataSource:
             ChatCallMonthCount: 数据内容
         """
         now = datetime.now()
-        filter_date = now - timedelta(days=30, hours=now.hour, minutes=now.minute)
+        filter_date = now - timedelta(
+            days=30, hours=now.hour, minutes=now.minute, seconds=now.second
+        )
         chat_query = MessageStatistics
         call_query = ServiceStatistics
         if bot_id:

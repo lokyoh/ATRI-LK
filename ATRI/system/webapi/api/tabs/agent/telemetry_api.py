@@ -44,8 +44,17 @@ class TelemetrySummary(BaseModel):
     """插话判断的标签分布"""
     initiative_start: list[TelemetryValue]
     """主动开口被拒的原因分布"""
-    turn: dict
-    """对话轮次的汇总（总轮数、失败率、平均耗时）"""
+    initiative: dict = {}
+    """插话/主动开口按 kind 拆分：总数、放行/拒绝与原因"""
+    turn: dict = {}
+    """对话轮次的汇总（总轮数、失败率、撞上限、主动开口与分布）"""
+
+
+def _sorted_values(bucket: dict[str, int]) -> list[TelemetryValue]:
+    return [
+        TelemetryValue(key=key, count=value)
+        for key, value in sorted(bucket.items(), key=lambda kv: -kv[1])
+    ]
 
 
 def _telemetry_dir() -> Path | None:
@@ -119,6 +128,7 @@ async def _() -> Result[TelemetrySummary]:
                     tool=[],
                     judge_tags=[],
                     initiative_start=[],
+                    initiative={},
                     turn={},
                 ),
                 "还没有埋点数据哦",
@@ -131,10 +141,24 @@ async def _() -> Result[TelemetrySummary]:
         tools: dict[str, int] = {}
         tags: dict[str, int] = {}
         starts: dict[str, int] = {}
+        initiative: dict[str, dict] = {
+            kind: {
+                "total": 0,
+                "allowed": 0,
+                "denied": 0,
+                "reasons": {},
+                "denied_reasons": {},
+            }
+            for kind in ("reply", "start")
+        }
         turn_total = 0
         turn_failed = 0
+        turn_hit_limit = 0
+        turn_proactive = 0
         turn_rounds = 0
         turn_duration = 0.0
+        rounds_dist: dict[str, int] = {}
+        mode_dist: dict[str, int] = {}
 
         for row in rows:
             event = str(row.get("event") or "")
@@ -144,17 +168,54 @@ async def _() -> Result[TelemetrySummary]:
             elif event == "judge":
                 # tag 为空不代表「没有判断」，只是这次没打标签，不计入分布。
                 _bump(tags, str(row.get("tag") or ""))
-            elif event == "initiative" and row.get("kind") == "start":
-                # 只有主动开口的拒绝理由值得看；插话判断成功/失败不按原因归堆。
-                if not row.get("allowed"):
-                    _bump(starts, str(row.get("reason") or "(未给原因)"))
+            elif event == "initiative":
+                kind = str(row.get("kind") or "reply")
+                if kind not in initiative:
+                    kind = "reply"
+                bucket = initiative[kind]
+                allowed = bool(row.get("allowed"))
+                bucket["total"] += 1
+                if allowed:
+                    bucket["allowed"] += 1
+                else:
+                    bucket["denied"] += 1
+                reason = str(row.get("reason") or "")
+                if reason:
+                    _bump(bucket["reasons"], reason)
+                if not allowed:
+                    denied_reason = reason or "(未给原因)"
+                    _bump(bucket["denied_reasons"], denied_reason)
+                    if kind == "start":
+                        # 主动开口被拒原因是重点排障入口。
+                        _bump(starts, denied_reason)
             elif event == "turn":
                 turn_total += 1
                 if row.get("failed"):
                     turn_failed += 1
-                turn_rounds += int(row.get("rounds") or 0)
+                if row.get("hit_limit"):
+                    turn_hit_limit += 1
+                if row.get("proactive"):
+                    turn_proactive += 1
+                rounds = int(row.get("rounds") or 0)
+                turn_rounds += rounds
                 turn_duration += float(row.get("duration") or 0.0)
+                _bump(rounds_dist, str(rounds))
+                _bump(mode_dist, str(row.get("mode") or "chat"))
 
+        def _rate(count: int, total: int) -> float:
+            return round(count / total, 4) if total else 0.0
+
+        initiative_payload = {
+            kind: {
+                "total": bucket["total"],
+                "allowed": bucket["allowed"],
+                "denied": bucket["denied"],
+                "allowed_rate": _rate(bucket["allowed"], bucket["total"]),
+                "reasons": _sorted_values(bucket["reasons"]),
+                "denied_reasons": _sorted_values(bucket["denied_reasons"]),
+            }
+            for kind, bucket in initiative.items()
+        }
         return Result.ok(
             TelemetrySummary(
                 files=[path.name for path in files],
@@ -164,27 +225,28 @@ async def _() -> Result[TelemetrySummary]:
                     EventCount(event=key, count=value)
                     for key, value in sorted(events.items(), key=lambda kv: -kv[1])
                 ],
-                tool=[
-                    TelemetryValue(key=key, count=value)
-                    for key, value in sorted(tools.items(), key=lambda kv: -kv[1])
-                ],
-                judge_tags=[
-                    TelemetryValue(key=key, count=value)
-                    for key, value in sorted(tags.items(), key=lambda kv: -kv[1])
-                ],
-                initiative_start=[
-                    TelemetryValue(key=key, count=value)
-                    for key, value in sorted(starts.items(), key=lambda kv: -kv[1])
-                ],
+                tool=_sorted_values(tools),
+                judge_tags=_sorted_values(tags),
+                initiative_start=_sorted_values(starts),
+                initiative=initiative_payload,
                 turn={
                     "turns": turn_total,
                     "failed": turn_failed,
+                    "failed_rate": _rate(turn_failed, turn_total),
+                    "hit_limit": turn_hit_limit,
+                    "hit_limit_rate": _rate(turn_hit_limit, turn_total),
+                    "proactive": turn_proactive,
                     "avg_rounds": round(turn_rounds / turn_total, 1)
                     if turn_total
                     else 0.0,
                     "avg_duration": (
                         round(turn_duration / turn_total, 2) if turn_total else 0.0
                     ),
+                    "rounds": sorted(
+                        _sorted_values(rounds_dist),
+                        key=lambda item: int(item.key) if item.key.isdigit() else 10**9,
+                    ),
+                    "mode": _sorted_values(mode_dist),
                 },
             ),
             "拿到信息啦!",

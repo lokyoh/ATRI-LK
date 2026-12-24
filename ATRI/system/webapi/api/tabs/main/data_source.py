@@ -144,7 +144,8 @@ class ApiDataSource:
         # 今日累计接收消息
         select_bot.received_messages = await MessageStatistics.filter(
             bot_id=select_bot.self_id,
-            created_at__gte=_now - timedelta(hours=_now.hour),
+            created_at__gte=_now
+            - timedelta(hours=_now.hour, minutes=_now.minute, seconds=_now.second),
         ).count()
         # 群聊数量
         try:
@@ -165,7 +166,8 @@ class ApiDataSource:
             select_bot.connect_date = connect_date.strftime("%Y-%m-%d %H:%M:%S")
         select_bot.version = cls.__get_bot_version()
         day_call = await ServiceStatistics.filter(
-            created_at__gte=_now - timedelta(hours=_now.hour)
+            created_at__gte=_now
+            - timedelta(hours=_now.hour, minutes=_now.minute, seconds=_now.second)
         ).count()
         select_bot.day_call = day_call
 
@@ -212,19 +214,26 @@ class ApiDataSource:
             query = query.filter(bot_id=bot_id)
         all_count = await query.annotate().count()
         day_count = await query.filter(
-            created_at__gte=_now - timedelta(hours=_now.hour, minutes=_now.minute)
+            created_at__gte=_now
+            - timedelta(hours=_now.hour, minutes=_now.minute, seconds=_now.second)
         ).count()
         week_count = await query.filter(
             created_at__gte=_now
-            - timedelta(days=7, hours=_now.hour, minutes=_now.minute)
+            - timedelta(
+                days=7, hours=_now.hour, minutes=_now.minute, seconds=_now.second
+            )
         ).count()
         month_count = await query.filter(
             created_at__gte=_now
-            - timedelta(days=30, hours=_now.hour, minutes=_now.minute)
+            - timedelta(
+                days=30, hours=_now.hour, minutes=_now.minute, seconds=_now.second
+            )
         ).count()
         year_count = await query.filter(
             created_at__gte=_now
-            - timedelta(days=365, hours=_now.hour, minutes=_now.minute)
+            - timedelta(
+                days=365, hours=_now.hour, minutes=_now.minute, seconds=_now.second
+            )
         ).count()
         return QueryCount(
             num=all_count,
@@ -250,19 +259,26 @@ class ApiDataSource:
             query = query.filter(bot_id=bot_id)
         all_count = await query.annotate().count()
         day_count = await query.filter(
-            created_at__gte=_now - timedelta(hours=_now.hour, minutes=_now.minute)
+            created_at__gte=_now
+            - timedelta(hours=_now.hour, minutes=_now.minute, seconds=_now.second)
         ).count()
         week_count = await query.filter(
             created_at__gte=_now
-            - timedelta(days=7, hours=_now.hour, minutes=_now.minute)
+            - timedelta(
+                days=7, hours=_now.hour, minutes=_now.minute, seconds=_now.second
+            )
         ).count()
         month_count = await query.filter(
             created_at__gte=_now
-            - timedelta(days=30, hours=_now.hour, minutes=_now.minute)
+            - timedelta(
+                days=30, hours=_now.hour, minutes=_now.minute, seconds=_now.second
+            )
         ).count()
         year_count = await query.filter(
             created_at__gte=_now
-            - timedelta(days=365, hours=_now.hour, minutes=_now.minute)
+            - timedelta(
+                days=365, hours=_now.hour, minutes=_now.minute, seconds=_now.second
+            )
         ).count()
         return QueryCount(
             num=all_count,

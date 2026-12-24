@@ -35,12 +35,8 @@ pet_perks_matcher = plugin.on_command(
     ("宠物", "特权"),
     "旧版特权指令（已并入轮回商店，保留作别名）",
 )
-"""``/宠物.特权`` 作为 ``/宠物.商店`` 的别名保留。
+"""``/宠物.特权`` 作为 ``/宠物.商店`` 的别名保留。"""
 
-**必须用 ``on_command`` 而不是 ``cmd_as_group(aliases=...)``**：
-``ATRI.service.Service.cmd_as_group`` 会把 ``aliases`` 参数直接 pop 掉
-（见 ``ATRI/service.py`` 的该函数），传了也会被静默丢弃。
-"""
 
 pet_shop_matcher = plugin.cmd_as_group(
     "商店", "轮回商店：查看 / 购买 / 洗点。发送「/宠物.商店」开始"

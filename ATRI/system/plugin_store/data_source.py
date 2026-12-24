@@ -5,6 +5,7 @@ import anyio
 
 from ATRI.exceptions import PluginError as PluginError
 from ATRI.log import log as log
+from ATRI.plugin_meta import apply_meta_override
 from ATRI.utils import request as request
 
 from . import (
@@ -63,7 +64,7 @@ class PluginManager:
 
     @staticmethod
     def read_local_meta(plugin_name: str, raw: Mapping) -> dict:
-        return meta.read_local_meta(plugin_name, raw)
+        return apply_meta_override(plugin_name, meta.read_local_meta(plugin_name, raw))
 
     @classmethod
     async def get_entry(cls, plugin_name: str) -> PluginEntry:

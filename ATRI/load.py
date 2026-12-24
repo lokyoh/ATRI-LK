@@ -119,6 +119,42 @@ def plugin_load_report() -> list[dict]:
     return [asdict(record) for record in _LOAD_REPORT.values()]
 
 
+def record_plugin_load(
+    name: str,
+    module: str,
+    *,
+    source: str | None = None,
+    status: str = "loaded",
+    error: str = "",
+) -> PluginLoadRecord:
+    """记录一次插件加载结果（启动、商店安装、更新与热重载共用）。"""
+    if source is None:
+        source = "ATRI/system" if module.startswith("ATRI.system") else "plugins"
+    record = PluginLoadRecord(
+        name=name,
+        module=module,
+        source=source,
+        status=status,
+        error=error,
+    )
+    _LOAD_REPORT[module] = record
+    return record
+
+
+def load_plugin_with_report(plugin_name: str, module: str):
+    """调用 ``nonebot.load_plugin`` 并把成功或失败写入加载报告。"""
+    import nonebot
+
+    try:
+        nonebot.load_plugin(module)
+    except Exception as e:
+        error = f"{type(e).__name__}: {e}"
+        record_plugin_load(plugin_name, module, status="failed", error=error)
+        raise
+    record_plugin_load(plugin_name, module)
+    return None
+
+
 def plugin_load_failures() -> list[dict]:
     """只返回加载失败的插件，方便前台与日志直接列出。"""
     return [

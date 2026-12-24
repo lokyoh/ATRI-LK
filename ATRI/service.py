@@ -55,6 +55,11 @@ class ServiceInfo(BaseModel):
     permission: str | None | list
     cmd_list: dict | None
     allow_switch: bool
+    short_desc: str = ""
+    icon: str = ""
+    links: dict[str, str] = Field(default_factory=dict)
+    platforms: list[str] = Field(default_factory=list)
+    requires: str = ""
 
 
 class ServiceConfig(BaseModel):
@@ -217,10 +222,16 @@ class Service:
         self._version = version
         self._type = type_
         self._author = author
+        self._short_desc = ""
+        self._icon = ""
+        self._links: dict[str, str] = {}
+        self._platforms: list[str] = []
+        self._requires = ""
         self._cmd_list = {}
         self._allow_switch = True
         self._permission = None
         self._priority = 10
+        self._apply_meta_override()
         self._main_cmd = ("",)
         self._temp = False
         # 服务级运行时策略的默认值，由链式 API 写入；旧 JSON 缺键时用它补齐。
@@ -235,6 +246,45 @@ class Service:
         self._on_unload_handlers = []
         self.__generate_service_conf()
         ServiceTools.service_list[service] = self
+
+    def _apply_meta_override(self) -> None:
+        """应用本地编辑过的元数据覆盖（重启后仍生效）。"""
+        try:
+            from ATRI.plugin_meta import get_meta_override
+        except Exception:
+            return
+        override = get_meta_override(self.service)
+        if not override:
+            return
+        for field in ("docs", "version", "author", "short_desc", "icon", "requires"):
+            if field in override and override[field] is not None:
+                attr = {
+                    "docs": "_docs",
+                    "version": "_version",
+                    "author": "_author",
+                    "short_desc": "_short_desc",
+                    "icon": "_icon",
+                    "requires": "_requires",
+                }[field]
+                setattr(self, attr, str(override[field]))
+        if isinstance(override.get("links"), dict):
+            self._links = {
+                str(k): str(v)
+                for k, v in override["links"].items()
+                if str(k).strip() and str(v).strip()
+            }
+        if isinstance(override.get("platforms"), list):
+            self._platforms = [
+                str(item) for item in override["platforms"] if str(item).strip()
+            ]
+        type_value = override.get("type")
+        if type_value:
+            for member in self.ServiceType:
+                if member == self.ServiceType.CLOSED:
+                    continue
+                if str(type_value) in (member.value, member.key, member.name):
+                    self._type = member
+                    break
 
     def document(self, context: str) -> "Service":
         """
@@ -618,8 +668,15 @@ class Service:
         sub_cmd = (cmd,)
         _cmd = self._main_cmd + sub_cmd
 
-        if "aliases" in kwargs:
-            kwargs.pop("aliases", None)
+        aliases = kwargs.pop("aliases", None)
+        if aliases:
+            # 分组命令的别名与子命令处在同一命名空间：传 "喂" 得到
+            # "宠物.喂"，而不是顶层 "喂"，避免和其他插件的命令冲突。
+            expanded: set[str | tuple[str, ...]] = set()
+            for alias in aliases:
+                parts = alias if isinstance(alias, tuple) else (str(alias),)
+                expanded.add(self._main_cmd + tuple(map(str, parts)))
+            kwargs["aliases"] = expanded
 
         return self.on_command(_cmd, docs, **kwargs)
 
@@ -650,6 +707,11 @@ class Service:
             permission=p,
             cmd_list=self._cmd_list,
             allow_switch=self._allow_switch,
+            short_desc=self._short_desc,
+            icon=self._icon,
+            links=dict(self._links),
+            platforms=list(self._platforms),
+            requires=self._requires,
         )
 
     def scheduler_jobs(self) -> SchedulerController:

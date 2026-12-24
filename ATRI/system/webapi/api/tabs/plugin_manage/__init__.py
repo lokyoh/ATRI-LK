@@ -25,6 +25,7 @@ from .model import (
     ReloadPluginConfig,
     UpdateCommand,
     UpdatePlugin,
+    UpdatePluginMeta,
 )
 
 router = APIRouter(prefix="/plugin")
@@ -100,6 +101,26 @@ async def _(param: UpdatePlugin) -> Result:
         return Result.fail("插件数据不存在...")
     except Exception as e:
         log.error(f"{router.prefix}/update_plugin 调用错误:{str_traceback(e)}")
+        return Result.fail(f"{type(e)}: {e}")
+
+
+@router.post(
+    "/update_plugin_meta",
+    dependencies=[authentication()],
+    response_model=Result[PluginDetail],
+    response_class=JSONResponse,
+    description="编辑插件元数据与版本",
+)
+async def _(param: UpdatePluginMeta) -> Result[PluginDetail]:
+    try:
+        values = param.model_dump(exclude={"service"}, exclude_none=True)
+        ApiDataSource.update_plugin_meta(param.service, values)
+        detail = await ApiDataSource.get_plugin_detail(param.service)
+        return Result.ok(detail, "已经帮你改好啦!")
+    except ValueError as e:
+        return Result.fail(str(e))
+    except Exception as e:
+        log.error(f"{router.prefix}/update_plugin_meta 调用错误:{str_traceback(e)}")
         return Result.fail(f"{type(e)}: {e}")
 
 

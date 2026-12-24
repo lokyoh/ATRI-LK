@@ -1,5 +1,8 @@
+from typing import Any
+
 from fastapi import Query
 
+from ATRI.plugin_meta import EDITABLE_FIELDS, update_meta_override
 from ATRI.service import Service, ServiceConfig, ServiceTools
 
 from .model import (
@@ -41,6 +44,11 @@ class ApiDataSource:
                 is_builtin=s_i.service in ServiceTools.builtin_plugins,
                 allow_setting=plugin.plugin_config() is not None,
                 allow_switch=s_i.allow_switch,
+                short_desc=s_i.short_desc,
+                icon=s_i.icon,
+                links=s_i.links,
+                platforms=s_i.platforms,
+                requires=s_i.requires,
             )
             plugin_list.append(plugin_info)
         return plugin_list
@@ -121,4 +129,55 @@ class ApiDataSource:
             allow_switch=info.allow_switch,
             allow_setting=s.plugin_config() is not None,
             configs=configs,
+            short_desc=info.short_desc,
+            icon=info.icon,
+            links=info.links,
+            platforms=info.platforms,
+            requires=info.requires,
         )
+
+    @classmethod
+    def update_plugin_meta(cls, service: str, values: dict[str, Any]) -> None:
+        if service not in ServiceTools.service_list:
+            raise ValueError("插件不存在")
+        raw = dict(values)
+        type_value = raw.get("type")
+        if type_value is not None:
+            text = str(type_value).strip()
+            matched = None
+            for member in Service.ServiceType:
+                if member == Service.ServiceType.CLOSED:
+                    continue
+                if text in (member.value, member.key, member.name):
+                    matched = member
+                    break
+            if matched is None:
+                raise ValueError(f"未知服务类型：{text}")
+            raw["type"] = matched.value
+        for key in ("version", "author", "short_desc", "icon", "requires"):
+            if raw.get(key) is not None:
+                raw[key] = str(raw[key]).strip()
+        if raw.get("docs") is not None:
+            raw["docs"] = str(raw["docs"])
+        if raw.get("links") is not None:
+            raw["links"] = {
+                str(key).strip(): str(value).strip()
+                for key, value in raw["links"].items()
+                if str(key).strip() and str(value).strip()
+            }
+        if raw.get("platforms") is not None:
+            platforms: list[str] = []
+            for item in raw["platforms"]:
+                text = str(item).strip()
+                if text and text not in platforms:
+                    platforms.append(text)
+            raw["platforms"] = platforms
+        updates = {
+            key: value
+            for key, value in raw.items()
+            if key in EDITABLE_FIELDS and value is not None
+        }
+        if not updates:
+            raise ValueError("没有可更新的字段")
+        update_meta_override(service, updates)
+        ServiceTools.service_list[service]._apply_meta_override()

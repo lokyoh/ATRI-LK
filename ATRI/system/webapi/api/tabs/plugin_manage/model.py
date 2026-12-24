@@ -88,6 +88,31 @@ class PluginInfo(BaseModel):
     """是否允许开关"""
     allow_setting: bool = False
     """是否允许设置"""
+    short_desc: str = ""
+    """一句话简介"""
+    icon: str = ""
+    """图标地址"""
+    links: dict[str, str] = Field(default_factory=dict)
+    """相关链接"""
+    platforms: list[str] = Field(default_factory=list)
+    """支持的平台"""
+    requires: str = ""
+    """适配的框架版本"""
+
+
+class UpdatePluginMeta(BaseModel):
+    """编辑插件元数据与版本。"""
+
+    service: str
+    docs: str | None = None
+    version: str | None = None
+    author: str | None = None
+    type: str | None = None
+    short_desc: str | None = None
+    icon: str | None = None
+    links: dict[str, str] | None = None
+    platforms: list[str] | None = None
+    requires: str | None = None
 
 
 class ServiceTypeInfo(BaseModel):

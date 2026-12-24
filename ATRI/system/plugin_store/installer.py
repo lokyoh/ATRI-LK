@@ -1,6 +1,5 @@
 from pathlib import Path
 
-import nonebot
 from nonebot.plugin.load import path_to_module_name
 
 from ATRI import load as atri_load
@@ -133,7 +132,7 @@ async def install_entry(cls, plugin_name: str, entry: PluginEntry, load: bool):
             # 两种分隔符都吃：反斜杠在 Linux 上不是路径分隔符，先归一
             module = path_to_module_name(Path(str(path).replace("\\", "/")))
             atri_load.activate_plugin_site_packages(deps.site_packages(path))
-            nonebot.load_plugin(module)
+            atri_load.load_plugin_with_report(plugin_name, module)
         return
     res_list = entry.res
     target = entry.target_path
@@ -174,7 +173,7 @@ async def install_entry(cls, plugin_name: str, entry: PluginEntry, load: bool):
         if load:
             progress.update(plugin_name, "load")
             atri_load.activate_plugin_site_packages(deps.site_packages(target))
-            nonebot.load_plugin(path)
+            atri_load.load_plugin_with_report(plugin_name, path)
         log.info(f"插件`{plugin_name}`安装结束")
     except Exception as e:
         log.warning(f"插件`{plugin_name}`安装失败:发生错误{e}")

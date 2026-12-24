@@ -5,6 +5,7 @@ import yaml
 
 from ATRI.exceptions import PluginError
 from ATRI.log import log
+from ATRI.plugin_meta import apply_meta_override
 from ATRI.utils import request
 
 from . import state
@@ -52,8 +53,10 @@ def read_local_meta(plugin_name: str, raw: Mapping) -> dict:
         meta = yaml.safe_load(meta_path.read_text(encoding="utf-8"))
     except (OSError, yaml.YAMLError) as e:
         log.debug(f"读取本地 meta.yml 失败（{meta_path}）：{e}")
-        return {}
-    return meta if isinstance(meta, dict) else {}
+        return apply_meta_override(plugin_name, {})
+    if not isinstance(meta, dict):
+        meta = {}
+    return apply_meta_override(plugin_name, meta)
 
 
 def _sync_requirement_aliases(meta: Mapping) -> dict:
@@ -106,7 +109,9 @@ async def resolve_entry(cls, plugin_name: str) -> PluginEntry:
         meta = cls.read_local_meta(plugin_name, raw)
     if not meta:
         return entry
-    merged = {**raw, **_sync_requirement_aliases(meta)}
+    merged = apply_meta_override(
+        plugin_name, {**raw, **_sync_requirement_aliases(meta)}
+    )
     merged["repo"] = entry.repo
     return PluginEntry.from_mapping(
         plugin_name,

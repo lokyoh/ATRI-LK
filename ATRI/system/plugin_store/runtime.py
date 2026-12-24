@@ -80,7 +80,7 @@ class PluginRuntimeManager:
         # 重新导入前把私有依赖目录放回最前：热重载走的是全新 import，
         # 依赖版本要和初次加载时一致，不能落到别的插件留下的版本上。
         load.activate_plugin_site_packages(Path(*module_name.split(".")))
-        nonebot.load_plugin(module_name)
+        load.load_plugin_with_report(plugin_name, module_name)
         module = importlib.import_module(module_name)
         log.success(f"已热重载插件：{module_name}")
         return module

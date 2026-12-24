@@ -6,6 +6,7 @@ import yaml
 from ATRI import service
 from ATRI.exceptions import PluginError
 from ATRI.log import log
+from ATRI.plugin_meta import apply_meta_override
 
 from . import state, versions
 from .entries import PluginEntry, repo_name
@@ -26,6 +27,9 @@ async def check_github_plugin_update(cls, repo: str) -> dict:
         if not local_meta_path.exists():
             raise PluginError("未找到本地 meta.yml 文件")
         local_meta = yaml.safe_load(local_meta_path.read_text(encoding="utf-8")) or {}
+        if not isinstance(local_meta, dict):
+            local_meta = {}
+        local_meta = apply_meta_override(name, local_meta)
         local_version = local_meta.get("version", "unknown")
         remote_meta = await cls.get_github_plugin_meta(repo)
         remote_version = (remote_meta or {}).get("version", "unknown")

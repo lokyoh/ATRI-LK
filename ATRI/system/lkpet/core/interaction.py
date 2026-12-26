@@ -154,7 +154,10 @@ def check_action_point(
     """Raise ``ValueError`` when the pet cannot afford ``action``."""
     cost = _action_costs(daily_config).get(action, 0)
     if pet.action_points < cost:
-        raise ValueError(f"行动点不足，需要 {cost} 点，当前 {pet.action_points} 点")
+        raise ValueError(
+            f"行动点不足，需要 {cost} 点，当前 {pet.action_points} 点"
+            "（明天 00:00 重置）"
+        )
 
 
 def consume_action_point(

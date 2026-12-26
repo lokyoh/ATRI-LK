@@ -75,16 +75,26 @@ class UserFarmData:
         """请检查种子是否存在"""
         data: FarmField = self.get_field(row, line)
         if data.state == 0:
-            return False, "请先锄地"
+            return False, "请先锄地（示例：/锄地 A1）"
         if data.crop != "" or data.state == 0:
-            return False, "已经有作物了"
+            return False, "已经有作物了，可先发送 /收获 A1 或 /农场.铲除 A1"
         if crop not in crop_data_list:
-            return False, f"{crop} 的作物数据未找到"
+            return (
+                False,
+                f"{crop} 的作物数据未找到，请检查作物名（示例：/播种 A1 小麦种子）",
+            )
         month = date.today().month
         if not crop_data_list[crop].growable(month):
-            return False, f"{crop} 不能在{Month(month).to_season().value}播种"
+            return (
+                False,
+                f"{crop} 不能在{Month(month).to_season().value}播种，"
+                "种子商店随季节更新，可发送 /商品列表 农场商店 查看当季种子",
+            )
         if not user_data.item_num_change(f"{crop}种子", -1):
-            return False, f"背包中没有 {crop} 种子"
+            return (
+                False,
+                f"背包中没有 {crop} 种子，可发送 /商品列表 农场商店 查看并购买",
+            )
         data.seeding(crop)
         log.debug(f"{self.id}在{row}{line}位置种植{crop}")
         return True, None
@@ -92,11 +102,11 @@ class UserFarmData:
     def watering(self, row: str, line: int) -> tuple[bool, str | None]:
         data: FarmField = self.get_field(row, line)
         if data.state == 0:
-            return False, "请先锄地"
+            return False, "请先锄地（示例：/锄地 A1）"
         if data.water == 1:
-            return False, "已经浇水了"
+            return False, "已经浇水了，可发送 /我的农场 查看生长进度"
         if not self.endurance_change(-20):
-            return False, "体力不足"
+            return False, "体力不足，体力每天 00:00 重置，可发送 /我的农场 查看当前体力"
         data.watering()
         log.debug(f"{self.id}在{row}{line}位置浇水")
         return True, None
@@ -106,13 +116,13 @@ class UserFarmData:
     ) -> tuple[bool, str | None]:
         data: FarmField = self.get_field(row, line)
         if data.state == 0:
-            return False, "请先锄地"
+            return False, "请先锄地（示例：/锄地 A1）"
         if data.crop == "":
-            return False, "没有作物"
+            return False, "没有作物，可发送 /播种 A1 小麦种子 先播种"
         if data.crop not in crop_data_list:
-            return False, "未知作物"
+            return False, "未知作物，可发送 /农场.铲除 A1 清理后重新播种"
         if not data.crop_can_harvest():
-            return False, "不可收获"
+            return False, "不可收获，作物还未成熟，可发送 /我的农场 查看生长阶段"
         crop_data: CropData = crop_data_list[data.crop]
         data.harvesting(user_data, crop_data, self)
         self.exp_change(crop_data.get_harvest_exp())
@@ -122,9 +132,9 @@ class UserFarmData:
     def hoeing(self, row: str, line: int) -> tuple[bool, str | None]:
         data: FarmField = self.get_field(row, line)
         if data.state == 1:
-            return False, "已经锄过地了"
+            return False, "已经锄过地了，可直接发送 /播种 A1 小麦种子"
         if not self.endurance_change(-20):
-            return False, "体力不足"
+            return False, "体力不足，体力每天 00:00 重置，可发送 /我的农场 查看当前体力"
         data.hoeing()
         log.debug(f"{self.id}在{row}{line}位置锄地")
         return True, None
@@ -134,13 +144,19 @@ class UserFarmData:
     ) -> tuple[bool, str | None]:
         data: FarmField = self.get_field(row, line)
         if data.state == 0:
-            return False, "请先锄地"
+            return False, "请先锄地（示例：/锄地 A1）"
         if data.crop != "" or data.state == 0:
-            return False, "已经种植作物不能再施肥了"
+            return False, "已经种植作物不能再施肥了，可在播种前发送 /施肥 A1 基础肥料"
         if fertilizer not in fertilizer_data_list:
-            return False, f"{fertilizer} 的肥料数据未找到"
+            return (
+                False,
+                f"{fertilizer} 的肥料数据未找到，请检查肥料名（示例：/施肥 A1 基础肥料）",
+            )
         if not user_data.item_num_change(fertilizer, -1):
-            return False, f"背包中没有 {fertilizer}"
+            return (
+                False,
+                f"背包中没有 {fertilizer}，可发送 /商品列表 农场商店 查看并购买",
+            )
         data.fertilization(fertilizer)
         log.debug(f"{self.id}在{row}{line}位置使用{fertilizer}")
         return True, None
@@ -148,11 +164,11 @@ class UserFarmData:
     def c_remove(self, row, line):
         data: FarmField = self.get_field(row, line)
         if data.state == 0:
-            return False, "请先锄地"
+            return False, "请先锄地（示例：/锄地 A1）"
         if data.crop is None:
-            return False, "没有作物"
+            return False, "没有作物，可发送 /播种 A1 小麦种子 先播种"
         if not self.endurance_change(-20):
-            return False, "体力不足"
+            return False, "体力不足，体力每天 00:00 重置，可发送 /我的农场 查看当前体力"
         crop = data.crop
         data.c_remove()
         log.debug(f"{self.id}铲除{row}{line}位置的作物{crop}")

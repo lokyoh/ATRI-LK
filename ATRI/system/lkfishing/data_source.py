@@ -39,9 +39,11 @@ class FishingController:
         info: FishingUser = get_fish_user_data(user_id)
         position = info.position
         if position not in cls.fish_area_data:
-            raise FishingException("你所在的位置不能钓鱼!")
+            raise FishingException(
+                "你所在的位置不能钓鱼! 请先发送 /钓鱼.前往 湖 / 河 / 海 选择钓点"
+            )
         if user_id in cls.player_fishing_data:
-            raise FishingException("你已经在钓鱼了!")
+            raise FishingException("你已经在钓鱼了! 请等待鱼儿上钩后发送 /收线")
         bait = info.get_bait()
         fishing_rod = info.get_fishing_rod()
         wait_time = random.randint(10, 30) - bait.time - fishing_rod.time
@@ -52,7 +54,7 @@ class FishingController:
             wait_time = 1
         with get_user_farm_data(user_id) as user_farm_data:
             if not user_farm_data.endurance_change(-40):
-                raise FishingException("体力不足!")
+                raise FishingException("体力不足! 体力每天 00:00 重置，明天再来钓鱼吧")
         cls.player_fishing_data[user_id] = None
         return int(wait_time)
 
@@ -66,14 +68,14 @@ class FishingController:
     def take_up(cls, user_id) -> tuple[dict, list]:
         # 检测是否在钓鱼
         if user_id not in cls.player_fishing_data:
-            raise FishingException("你没有在钓鱼哦!")
+            raise FishingException("你没有在钓鱼哦! 请先发送 /钓鱼 抛钩")
         with get_fish_user_data(user_id) as info:
             # 检测鱼是否上钩
             if cls.player_fishing_data[user_id] is None:
                 # 删除钓鱼状态并进行数据处理
                 del cls.player_fishing_data[user_id]
                 info.increase_damage()
-                raise FishingException("🐟还没有上钩呢...请重新钓鱼吧")
+                raise FishingException("🐟还没有上钩呢...请重新发送 /钓鱼 抛钩开始钓鱼")
             # 检测钓鱼是否超时
             now = time.time()
             max_wait_time = 15.0
@@ -86,7 +88,9 @@ class FishingController:
                 info.use_bait()
                 if info.get_fishing_tackle():
                     info.increase_tackle_damage()
-                raise FishingException("🐟已经跑掉了...")
+                raise FishingException(
+                    "🐟已经跑掉了... 请在 15 秒内发送 /收线，重新钓鱼请发送 /钓鱼"
+                )
             # 进行数据处理
             # 删除钓鱼状态
             del cls.player_fishing_data[user_id]
@@ -119,7 +123,7 @@ class FishingController:
     @classmethod
     def get_fish_weight(cls, position, weather):
         if position not in cls.fish_area_data:
-            raise ValueError("地域错误")
+            raise ValueError("地域错误，请先发送 /钓鱼.前往 湖 / 河 / 海 选择钓点")
         fish_list = []
         weight_list = []
         all_fish_list = cls.fish_area_data[position]
@@ -150,7 +154,9 @@ class FishingController:
             user_data.position, user_farm_datas.weather
         )
         if len(fish_list) == 0 and len(item_list) == 0:
-            raise FishingException("该地域此时没有任何鱼类!!!\n请反馈...")
+            raise FishingException(
+                "该地域此时没有任何鱼类!!!\n可尝试发送 /钓鱼.前往 湖 / 河 / 海 换个钓点，或反馈给我们"
+            )
         fishi_chance = 0.8
         if tackle := user_data.get_fishing_tackle():
             fishi_chance += tackle.fishi_chance

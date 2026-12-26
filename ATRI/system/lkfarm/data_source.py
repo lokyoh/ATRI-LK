@@ -235,14 +235,19 @@ class FarmSystem:
         line = int(location[1])
         item = items.get_item_by_name(crop)
         if item is None:
-            return f"没有物品 {crop} 的物品数据"
+            return (
+                f"没有物品 {crop} 的物品数据，请检查种子名（示例：/播种 A1 小麦种子）"
+            )
         if item.get_item_type() != ItemType.SEED:
-            return f"{crop} 的类型是 {item.get_item_type()} 不是种子"
+            return (
+                f"{crop} 的类型是 {item.get_item_type()} 不是种子，"
+                "请换用种子名（示例：/播种 A1 小麦种子）"
+            )
         match = re.match(r"(.*)种子", crop)
         if match:
             crop = match[1]
         else:
-            return f"{crop}匹配失败"
+            return f"{crop}匹配失败，种子名应以「种子」结尾（示例：/播种 A1 小麦种子）"
         r, m = f_user_data.seeding(row, line, crop, user_data)
         if r:
             return None
@@ -281,7 +286,10 @@ class FarmSystem:
         line = int(location[1])
         item = items.get_item_by_name(fertilizer)
         if item is None:
-            return f"没有物品 {fertilizer} 的物品数据"
+            return (
+                f"没有物品 {fertilizer} 的物品数据，"
+                "请检查肥料名（示例：/施肥 A1 基础肥料）"
+            )
         r, m = f_user_data.fertilization(row, line, fertilizer, user_data)
         if r:
             return None

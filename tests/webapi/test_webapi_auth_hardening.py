@@ -46,6 +46,18 @@ class TestVerifyTokenTypeSafety:
         assert security.verify_token("Bearer not-a-jwt") is None
 
 
+class TestAuthFailureStatus:
+    def test_invalid_token_returns_401(self, security):
+        """B3：登录失效必须是 401，前端据此清凭证并跳登录页。"""
+        from fastapi import HTTPException, Response
+
+        dependency = security.authentication()
+        inner = dependency.dependency
+        with pytest.raises(HTTPException) as exc:
+            inner(Response(), token="not-a-valid-token")
+        assert exc.value.status_code == 401
+
+
 class TestRestartNeedsAuth:
     def test_restart_route_has_auth_dependency(self):
         from fastapi.routing import APIRoute

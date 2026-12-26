@@ -150,9 +150,9 @@ def test_github_plugin_loads_with_posix_path(monkeypatch):
         data_source.PluginManager, "install_github_plugin", staticmethod(fake_install)
     )
     monkeypatch.setattr(
-        _installer(),
-        "nonebot",
-        type("NB", (), {"load_plugin": staticmethod(lambda p: loaded.append(p))})(),
+        _installer().atri_load,
+        "load_plugin_with_report",
+        lambda _name, module: loaded.append(module),
     )
     monkeypatch.setattr(
         data_source.PluginManager,
@@ -176,9 +176,9 @@ def test_github_plugin_loads_with_windows_path(monkeypatch):
         data_source.PluginManager, "install_github_plugin", staticmethod(fake_install)
     )
     monkeypatch.setattr(
-        _installer(),
-        "nonebot",
-        type("NB", (), {"load_plugin": staticmethod(lambda p: loaded.append(p))})(),
+        _installer().atri_load,
+        "load_plugin_with_report",
+        lambda _name, module: loaded.append(module),
     )
     monkeypatch.setattr(
         data_source.PluginManager,

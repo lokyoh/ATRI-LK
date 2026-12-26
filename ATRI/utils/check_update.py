@@ -10,6 +10,9 @@ from . import request
 
 REPO_RELEASE_URL = "https://api.github.com/repos/lokyoh/ATRI-LK/releases"
 
+RELEASE_REQUEST_TIMEOUT = 10
+"""版本探测显式超时（秒）：离线启动时不能卡在默认长超时上。"""
+
 CACHE_TTL = 600
 """发布信息缓存秒数。
 
@@ -36,7 +39,8 @@ class CheckUpdate:
 
     @staticmethod
     async def _get_release_info() -> dict:
-        req = await request.get(REPO_RELEASE_URL)
+        req = await request.get(REPO_RELEASE_URL, timeout=RELEASE_REQUEST_TIMEOUT)
+        req.raise_for_status()
         return req.json()
 
     @classmethod

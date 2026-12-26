@@ -201,7 +201,7 @@ def authentication():
     def inner(response: Response, token: str = Depends(oauth2_scheme)):
         if verify_token(token) is None:
             raise HTTPException(
-                status_code=400, detail="登录验证失败或已失效, 踢出房间!"
+                status_code=401, detail="登录验证失败或已失效, 踢出房间!"
             )
 
         # 滑动续期：JWT 有效（verify_token 已校验），此处只看剩余寿命

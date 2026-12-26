@@ -19,7 +19,7 @@ def _envelope(status: int, info: str) -> JSONResponse:
 async def handle_config_validation(
     request: Request, exc: ConfigValidationError
 ) -> JSONResponse:
-    # 422 而非 400：前端把 400 当成「登录失效」直接踢回首页
+    # 422 而非 400：400 留给参数/请求语义错误，422 表示配置校验未通过
     return _envelope(422, "；".join(exc.errors) or "配置校验失败")
 
 

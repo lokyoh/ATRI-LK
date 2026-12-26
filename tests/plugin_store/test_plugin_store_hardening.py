@@ -331,9 +331,9 @@ def test_install_rejects_invalid_plugin(monkeypatch, tmp_path):
     )
     monkeypatch.setattr(_deps(), "run_command", fake_run)
     monkeypatch.setattr(
-        _installer(),
-        "nonebot",
-        type("NB", (), {"load_plugin": staticmethod(lambda p: loaded.append(p))})(),
+        _installer().atri_load,
+        "load_plugin_with_report",
+        lambda _name, module: loaded.append(module),
     )
 
     entry = ds.PluginEntry.from_mapping(

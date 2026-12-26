@@ -18,6 +18,9 @@ _NONEBOT_STORE_URLS = [
 
 _plugin_list = {}
 
+REQUEST_TIMEOUT = 10
+"""NoneBot 商店索引请求超时（秒）。"""
+
 
 class NonebotPluginManager:
     _plugin_name = ""
@@ -51,7 +54,9 @@ class NonebotPluginManager:
 
     async def _get_plugin_list(self, url):
         try:
-            return await request.get(url)
+            response = await request.get(url, timeout=REQUEST_TIMEOUT)
+            response.raise_for_status()
+            return response
         except Exception:
             return None
 
@@ -63,6 +68,9 @@ class NonebotPluginManager:
             for future in as_completed(tasks, timeout=114514):
                 try:
                     data = await future
+                    if data is None:
+                        log.warning("刷新 Nonebot 商店失败, 尝试下一个链接")
+                        continue
                     _plugin_list = {
                         plugin["module_name"]: plugin for plugin in data.json()
                     }

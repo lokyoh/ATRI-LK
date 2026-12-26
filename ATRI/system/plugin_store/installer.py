@@ -17,10 +17,17 @@ async def install_github_plugin(cls, repo: str) -> str:
     log.info(f"开始从 GitHub 克隆插件：{repo}")
     name = repo_name(repo)
     target_path = state.PLUGINS_DIR / name
+    backup: Path | None = None
+    existed = target_path.exists()
     try:
-        # 如果目录已存在，先删除；删不掉就别往下走，否则 clone 撞「目录非空」
-        if target_path.exists():
-            log.warning(f"目录 {target_path} 已存在，正在删除...")
+        # 重装前先整体备份旧版本：删目录或克隆失败时能原样恢复，不再丢旧插件
+        if existed:
+            backup = transaction.backup_plugin_dir(target_path)
+            if backup is None:
+                raise PluginError(
+                    f"备份旧插件目录 {target_path} 失败，已中止安装（旧版本保持原样）"
+                )
+            log.warning(f"目录 {target_path} 已存在，正在备份并删除旧版本...")
             if not paths.safe_rmtree(target_path):
                 raise PluginError(f"删除旧目录 {target_path} 失败，请关闭占用后重试")
         cloned = await git.clone(repo, target_path)
@@ -42,16 +49,14 @@ async def install_github_plugin(cls, repo: str) -> str:
         return str(target_path)
     except PluginError as e:
         log.error(f"Git clone 失败：{e.prompt}")
-        if target_path.exists():
-            log.info(f"清理插件目录 {target_path}...")
-            paths.safe_rmtree(target_path)
+        transaction.rollback_install(backup, target_path, existed)
         raise
     except Exception as e:
         log.error(f"安装 GitHub 插件失败：{e}")
-        if target_path.exists():
-            log.info(f"清理插件目录 {target_path}...")
-            paths.safe_rmtree(target_path)
+        transaction.rollback_install(backup, target_path, existed)
         raise PluginError(f"安装 GitHub 插件失败：{e}")
+    finally:
+        transaction.drop_backup(backup)
 
 
 async def remove_github_plugin(cls, repo: str):

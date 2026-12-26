@@ -43,6 +43,7 @@ def test_page_message_splits_into_pages(monkeypatch):
         ("ATRI/system/manage/__init__.py", 3),
         ("ATRI/system/scheduler_admin/__init__.py", 1),
         ("ATRI/system/backup/__init__.py", 1),
+        ("ATRI/system/lkpet/handlers/pet.py", 1),
     ],
 )
 def test_long_lists_are_wired_to_page_message(rel_path, expected_calls):

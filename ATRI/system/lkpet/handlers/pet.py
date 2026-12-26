@@ -20,7 +20,7 @@ from nonebot.params import CommandArg, Depends
 
 from ATRI.exceptions import friendly_error
 from ATRI.log import log
-from ATRI.message import img_msg
+from ATRI.message import PageMessage, img_msg
 from ATRI.system.htmlrender import text_to_pic
 from ATRI.system.lkapi.bot import util as lk_util
 from ATRI.system.lkapi.bot.checker import (
@@ -979,33 +979,29 @@ async def handle_instruction(event: Event, args: BaseMessage = CommandArg()):
 
 
 async def _send_paged(matcher, title: str, entries: list[tuple[str, str]]) -> None:
-    """Send ``(user_id, name)`` entries in pages of :data:`PAGE_SIZE`."""
-    total = len(entries)
-    if total == 0:
+    """Send ``(user_id, name)`` entries with the shared ``PageMessage`` pager."""
+    if not entries:
         await reply.finish(matcher, text("petlist.empty", "还没有任何宠物"))
 
-    for start in range(0, total, PAGE_SIZE):
-        chunk = entries[start : start + PAGE_SIZE]
-        lines = [title]
-        for offset, (user_id, name) in enumerate(chunk, start=start + 1):
-            lines.append(
-                text(
-                    "petlist.line",
-                    "",
-                    index=offset,
-                    name=name,
-                    user_id=user_id,
-                )
-            )
-        lines.append(
-            text(
-                "petlist.total",
-                "",
-                count=min(start + PAGE_SIZE, total),
-                total=total,
-            )
+    lines = [
+        text(
+            "petlist.line",
+            "{index}.{name}:{user_id}",
+            index=index,
+            name=name,
+            user_id=user_id,
         )
-        await reply.send(matcher, "\n".join(lines))
+        for index, (user_id, name) in enumerate(entries, start=1)
+    ]
+    total_tpl = text("petlist.total", "宠物总数:{count}/{total}")
+    footer = "\n" + total_tpl.format(count="{i}", total="{num}")
+    await PageMessage(
+        lines,
+        header=f"{title}\n",
+        footer=footer,
+        content="{item}",
+        page_num=PAGE_SIZE,
+    ).send_message(matcher)
 
 
 @pet_group_list_matcher.handle()

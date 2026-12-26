@@ -107,21 +107,82 @@ class Helper:
     _last_typed_refresh: float = -float("inf")
 
     @staticmethod
-    def menu() -> str:
-        return (
-            MessageBuilder("哦呀？~需要帮助？")
-            .text(f"{CMD_PREFIX}关于 -查看bot基本信息")
-            .text(f"{CMD_PREFIX}服务列表 -查看所有可用服务")
-            .text(f"{CMD_PREFIX}帮助 （服务） -查看对应服务帮助")
-            .done()
-        )
+    def _gameplay_menu_groups() -> list[tuple[str, list[str]]]:
+        """按服务类型收集玩法入口（服务名 → 顶层命令），供 /菜单 分组展示。"""
+        try:
+            names = sorted(ServiceTools.service_list.keys())
+        except Exception:
+            return []
+        gameplay_types = {
+            Service.ServiceType.GAME.value,
+            Service.ServiceType.ENTERTAINMENT.value,
+        }
+        groups: list[tuple[str, list[str]]] = []
+        for name in names:
+            try:
+                info = ServiceTools(name).load_service()
+            except Exception:
+                continue
+            if info.type not in gameplay_types:
+                continue
+            # 只列真正存在的顶层命令；分组前缀（如「宠物.状态」的「宠物」）
+            # 本身不是命令，不能拼成 /宠物 误导用户。
+            commands = sorted(
+                key
+                for key, cmd in (info.cmd_list or {}).items()
+                if cmd.get("type") == "command" and "." not in key
+            )
+            groups.append((name, commands))
+        return groups
 
-    @staticmethod
-    def qq_menu() -> str:
-        return f"""# 哦呀？~需要帮助？
-- {QQMessage.cmd(f"{CMD_PREFIX}关于")} -查看bot基本信息
-- {QQMessage.cmd(f"{CMD_PREFIX}服务列表")} -查看所有可用服务
-- {QQMessage.cmd(f"{CMD_PREFIX}帮助", f"{CMD_PREFIX}帮助 (服务)")} -查看对应服务帮助"""
+    @classmethod
+    def menu(cls) -> str:
+        lines = ["哦呀？~需要帮助？"]
+        gameplay = cls._gameplay_menu_groups()
+        if gameplay:
+            lines.append("【玩法】")
+            for name, commands in gameplay:
+                if commands:
+                    cmd_text = " ".join(f"{CMD_PREFIX}{cmd}" for cmd in commands)
+                    lines.append(f"· {name}：{cmd_text}（{CMD_PREFIX}帮助 {name}）")
+                else:
+                    lines.append(f"· {name}（{CMD_PREFIX}帮助 {name}）")
+            lines.append("【其他】")
+        lines.extend(
+            [
+                f"{CMD_PREFIX}关于 -查看bot基本信息",
+                f"{CMD_PREFIX}服务列表 -查看所有可用服务",
+                f"{CMD_PREFIX}帮助 （服务） -查看对应服务帮助",
+            ]
+        )
+        return "\n".join(lines)
+
+    @classmethod
+    def qq_menu(cls) -> str:
+        lines = ["# 哦呀？~需要帮助？"]
+        gameplay = cls._gameplay_menu_groups()
+        if gameplay:
+            lines.append("## 玩法")
+            for name, commands in gameplay:
+                help_cmd = QQMessage.cmd(
+                    f"{CMD_PREFIX}帮助", f"{CMD_PREFIX}帮助 {name}"
+                )
+                if commands:
+                    cmd_text = " ".join(
+                        QQMessage.cmd(f"{CMD_PREFIX}{cmd}") for cmd in commands
+                    )
+                    lines.append(f"- **{name}**：{cmd_text}（{help_cmd}）")
+                else:
+                    lines.append(f"- **{name}**（{help_cmd}）")
+            lines.append("## 其他")
+        lines.extend(
+            [
+                f"- {QQMessage.cmd(f'{CMD_PREFIX}关于')} -查看bot基本信息",
+                f"- {QQMessage.cmd(f'{CMD_PREFIX}服务列表')} -查看所有可用服务",
+                f"- {QQMessage.cmd(f'{CMD_PREFIX}帮助', f'{CMD_PREFIX}帮助 (服务)')} -查看对应服务帮助",
+            ]
+        )
+        return "\n".join(lines)
 
     @staticmethod
     def about() -> str:

@@ -27,7 +27,9 @@ plugin = Service("钓鱼", "ATRI的钓鱼插件", "0.4.3", Service.ServiceType.G
     "钓鱼"
 )
 
-player_info = plugin.cmd_as_group("我的信息", "查看自己的个人信息")
+player_info = plugin.cmd_as_group(
+    "我的信息", "查看自己的个人信息", aliases={"信息", "个人信息"}
+)
 
 
 @player_info.handle([IsLkUser])
@@ -36,7 +38,9 @@ async def _(event: MessageEvent | QQMessageEvent):
     await player_info.finish(str(info))
 
 
-achievement = plugin.cmd_as_group("成就", "查看个人成就")
+achievement = plugin.cmd_as_group(
+    "成就", "查看个人成就", aliases={"我的成就", "渔获成就"}
+)
 
 
 @achievement.handle([IsLkUser])
@@ -64,7 +68,7 @@ async def _(event: MessageEvent | QQMessageEvent):
     await achievement.finish(await ATRIMessage(event).md(msg))
 
 
-through = plugin.on_command("钓鱼", "抛出鱼钩", aliases={"抛钩"})
+through = plugin.on_command("钓鱼", "抛出鱼钩", aliases={"抛钩", "下竿"})
 
 
 @through.handle([IsLkUser])
@@ -90,7 +94,7 @@ async def _(event: MessageEvent | QQMessageEvent):
         await through.finish(e.message)
 
 
-take = plugin.on_command("收线", "鱼上钩后收起鱼线", aliases={"收杆"})
+take = plugin.on_command("收线", "鱼上钩后收起鱼线", aliases={"收杆", "收鱼"})
 
 
 def take_summary(user_id, fish: dict) -> str:
@@ -157,7 +161,9 @@ async def _(event: MessageEvent | QQMessageEvent):
         await take.finish(e.message)
 
 
-goto = plugin.cmd_as_group("前往", "前往不同的钓鱼地点.如:湖、河、海")
+goto = plugin.cmd_as_group(
+    "前往", "前往不同的钓鱼地点.如:湖、河、海", aliases={"去", "移动"}
+)
 
 
 @goto.handle([IsLkUser])
@@ -179,11 +185,15 @@ async def _(event: MessageEvent | QQMessageEvent):
             user_data.position = "river"
             user_data.save_data()
             await goto.finish("前往河成功")
-        await goto.finish(f"前往{text}失败,不存在地名")
-    await goto.finish("请输入地名")
+        await goto.finish(
+            f"前往{text}失败，不存在地名。可选：湖 / 河 / 海（示例：/钓鱼.前往 湖）"
+        )
+    await goto.finish("请输入地名：湖 / 河 / 海（示例：/钓鱼.前往 湖）")
 
 
-equip = plugin.cmd_as_group("装备", "装备指定的鱼竿、鱼饵或鱼具")
+equip = plugin.cmd_as_group(
+    "装备", "装备指定的鱼竿、鱼饵或鱼具", aliases={"穿戴", "换上"}
+)
 
 
 @equip.handle([IsLkUser])
@@ -205,11 +215,16 @@ async def _(event: MessageEvent | QQMessageEvent, eq: str = ArgPlainText("equipm
         ):
             msg += str(user)
         else:
-            msg = f"你没有装备{eq}或者{eq}不能装备"
+            msg = (
+                f"你没有装备{eq}或者{eq}不能装备，"
+                "可发送 /钓鱼.自动装备 装备可用渔具，或 /商店列表 查看渔具商店"
+            )
     await equip.finish(msg)
 
 
-auto_equip = plugin.cmd_as_group("自动装备", "自动装备可用装备,默认按加载顺序装备")
+auto_equip = plugin.cmd_as_group(
+    "自动装备", "自动装备可用装备,默认按加载顺序装备", aliases={"一键装备"}
+)
 
 
 @auto_equip.handle([IsLkUser])

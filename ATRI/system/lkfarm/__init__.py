@@ -32,7 +32,7 @@ from .system.farm_user import get_user_farm_data  # noqa: E402
 
 cmd_str = BotUtils.get_command_start()
 
-my_farm = plugin.on_command("我的农场", "查看自己的农场")
+my_farm = plugin.on_command("我的农场", "查看自己的农场", aliases={"农场信息"})
 
 
 @my_farm.handle([CheckFarmUser])
@@ -50,7 +50,7 @@ async def _(event: QQMessageEvent):
 seeding = plugin.on_command(
     "播种",
     f"在田上播种\n使用方法:{cmd_str}播种 要选择的所有位置 种子名称",
-    aliases={"种植"},
+    aliases={"种植", "下种"},
 )
 
 
@@ -60,7 +60,7 @@ async def _(event: MessageEvent | QQMessageEvent, arg=CommandArg()):
     match = re.match(r"((?: ?[A-D][1-8][-_][A-D][1-8]| ?[A-D][1-8])+) (.*)$", text)
     if not match:
         await seeding.finish(
-            "请检查输入:\n1.位置是否正确\n2.A1-B1需要连在一起\n3.是否含有种子名"
+            "请检查输入:\n1.位置是否正确（示例：A1 小麦种子）\n2.A1-B1需要连在一起\n3.是否含有种子名"
         )
     crop = match[2]
     location = match[1].replace(f" {crop}", "")
@@ -88,11 +88,13 @@ async def _(event: MessageEvent | QQMessageEvent, arg=CommandArg()):
                     resp += f"{p[0]}{p[1]} "
                 resp += m
         await seeding.finish(resp)
-    await seeding.finish("未识别出有效位置")
+    await seeding.finish("未识别出有效位置（坐标示例：A1 或 A1-B2）")
 
 
 hoeing = plugin.on_command(
-    "锄地", f"为田锄地\n使用方法:{cmd_str}锄地 要选择的所有位置", aliases={"耕地"}
+    "锄地",
+    f"为田锄地\n使用方法:{cmd_str}锄地 要选择的所有位置",
+    aliases={"耕地", "松土"},
 )
 
 
@@ -119,11 +121,13 @@ async def _(event: MessageEvent | QQMessageEvent, arg=CommandArg()):
                     resp += f"{p[0]}{p[1]} "
                 resp += m
         await hoeing.finish(resp)
-    await hoeing.finish("未识别出有效位置")
+    await hoeing.finish("未识别出有效位置（坐标示例：A1 或 A1-B2）")
 
 
 watering = plugin.on_command(
-    "浇水", f"为田浇水\n使用方法:{cmd_str}浇水 要选择的所有位置"
+    "浇水",
+    f"为田浇水\n使用方法:{cmd_str}浇水 要选择的所有位置",
+    aliases={"灌溉"},
 )
 
 
@@ -150,11 +154,13 @@ async def _(event: MessageEvent | QQMessageEvent, arg=CommandArg()):
                     resp += f"{p[0]}{p[1]} "
                 resp += m
         await watering.finish(resp)
-    await watering.finish("未识别出有效位置")
+    await watering.finish("未识别出有效位置（坐标示例：A1 或 A1-B2）")
 
 
 harvesting = plugin.on_command(
-    "收获", f"收获作物\n使用方法:{cmd_str}收获 要选择的所有位置"
+    "收获",
+    f"收获作物\n使用方法:{cmd_str}收获 要选择的所有位置",
+    aliases={"收割", "收成"},
 )
 
 
@@ -185,11 +191,13 @@ async def _(event: MessageEvent | QQMessageEvent, arg=CommandArg()):
                     resp += f"{p[0]}{p[1]} "
                 resp += m
         await harvesting.finish(resp)
-    await harvesting.finish("未识别出有效位置")
+    await harvesting.finish("未识别出有效位置（坐标示例：A1 或 A1-B2）")
 
 
 fertilization = plugin.on_command(
-    "施肥", f"为作物施肥\n使用方法:{cmd_str}施肥 要选择的所有位置 肥料名称"
+    "施肥",
+    f"为作物施肥\n使用方法:{cmd_str}施肥 要选择的所有位置 肥料名称",
+    aliases={"追肥"},
 )
 
 
@@ -199,7 +207,7 @@ async def _(event: MessageEvent | QQMessageEvent, arg=CommandArg()):
     match = re.match(r"((?: ?[A-D][1-8][-_][A-D][1-8]| ?[A-D][1-8])+) (.*)$", text)
     if not match:
         await fertilization.finish(
-            "请检查输入:\n1.位置是否正确\n2.A1-B1需要连在一起\n3.是否含有肥料名称"
+            "请检查输入:\n1.位置是否正确（示例：A1 基础肥料）\n2.A1-B1需要连在一起\n3.是否含有肥料名称"
         )
     fertilizer = match[2]
     location = match[1].replace(f" {fertilizer}", "")
@@ -227,11 +235,13 @@ async def _(event: MessageEvent | QQMessageEvent, arg=CommandArg()):
                     resp += f"{p[0]}{p[1]} "
                 resp += m
         await fertilization.finish(resp)
-    await fertilization.finish("未识别出有效位置")
+    await fertilization.finish("未识别出有效位置（坐标示例：A1 小麦种子）")
 
 
 c_remove = plugin.cmd_as_group(
-    "铲除", f"移除田地上的作物\n使用方法:{cmd_str}农场.铲除 要选择的所有位置"
+    "铲除",
+    f"移除田地上的作物\n使用方法:{cmd_str}农场.铲除 要选择的所有位置",
+    aliases={"清除", "移除"},
 )
 
 
@@ -258,11 +268,14 @@ async def _(event: MessageEvent | QQMessageEvent, arg=CommandArg()):
                     resp += f"{p[0]}{p[1]} "
                 resp += m
         await c_remove.finish(resp)
-    await c_remove.finish("未识别出有效位置")
+    await c_remove.finish("未识别出有效位置（坐标示例：A1 或 A1-B2）")
 
 
 weather_forecast = plugin.cmd_as_group(
-    "天气预报订阅", "订阅或关闭本群的天气预报的订阅", permission=ADMIN
+    "天气预报订阅",
+    "订阅或关闭本群的天气预报的订阅",
+    permission=ADMIN,
+    aliases={"天气预报"},
 )
 
 
@@ -281,7 +294,9 @@ async def _(event: MessageEvent | QQMessageEvent):
     await weather_forecast.send(msg)
 
 
-easy_operation = plugin.cmd_as_group("一键操作", "为田锄地、浇水与收获")
+easy_operation = plugin.cmd_as_group(
+    "一键操作", "为田锄地、浇水与收获", aliases={"一键"}
+)
 
 
 @easy_operation.handle()

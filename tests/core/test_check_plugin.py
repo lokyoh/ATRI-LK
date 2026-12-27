@@ -154,6 +154,48 @@ def test_check_plugin_detects_host_collisions(tmp_path):
     assert any("Other:other_cmd" in issue.message for issue in conflicts)
 
 
+def test_check_plugin_validates_requires_plugins(tmp_path):
+    good = _make_plugin(
+        tmp_path / "good",
+        "from ATRI.service import Service\nplugin = Service('Demo')\n",
+        meta=(
+            "name: Demo\nversion: 1.0.0\nrequires: '0.25'\n"
+            "requires_plugins:\n  lkfarm: '>=1.2.0, <2.0'\n  webapi: ''\n"
+        ),
+    )
+    assert cp.check_plugin(good, check_conflicts=False) == []
+
+    good_list = _make_plugin(
+        tmp_path / "good_list",
+        "from ATRI.service import Service\nplugin = Service('Demo')\n",
+        meta=(
+            "name: Demo\nversion: 1.0.0\nrequires: '0.25'\n"
+            "requires_plugins:\n  - lkfarm>=1.2.0\n  - webapi\n"
+        ),
+    )
+    assert cp.check_plugin(good_list, check_conflicts=False) == []
+
+    bad = _make_plugin(
+        tmp_path / "bad",
+        "from ATRI.service import Service\nplugin = Service('Demo')\n",
+        meta=(
+            "name: Demo\nversion: 1.0.0\nrequires: '0.25'\n"
+            "requires_plugins:\n  lkfarm: '>>1.2.0'\n"
+        ),
+    )
+    codes = _codes(cp.check_plugin(bad, check_conflicts=False))
+    assert "meta-requires-plugins" in codes
+
+    bad_type = _make_plugin(
+        tmp_path / "bad_type",
+        "from ATRI.service import Service\nplugin = Service('Demo')\n",
+        meta=("name: Demo\nversion: 1.0.0\nrequires: '0.25'\nrequires_plugins: 123\n"),
+    )
+    assert "meta-requires-plugins" in _codes(
+        cp.check_plugin(bad_type, check_conflicts=False)
+    )
+
+
 def test_check_plugin_cli_exit_codes(tmp_path, capsys):
     good = _make_plugin(
         tmp_path / "good",

@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from ATRI.exceptions import PluginError
+from ATRI.plugin_deps import normalize_requires_plugins
 
 from . import state
 from .compat import PluginRequirement, normalize_type
@@ -64,7 +65,7 @@ def to_plugin_path(path: str | Path) -> Path:
     return _no_parent_refs(Path(*parts))
 
 
-_REQUIREMENT_KEYS = ("framework", "requires")
+_REQUIREMENT_KEYS = ("framework", "requires", "requires_plugins")
 
 
 def _is_repo_entry(data: Mapping) -> bool:
@@ -74,10 +75,10 @@ def _is_repo_entry(data: Mapping) -> bool:
 def _requirement_from_entry(
     data: Mapping, *, allow_repo_requirement: bool = False
 ) -> PluginRequirement:
-    """解析框架要求。
+    """解析框架与插件依赖要求。
 
-    远程仓库插件（带 ``repo``）在索引里写的 ``framework`` / ``requires``
-    都不读取；只有合并进来的 ``meta.yml`` 才能提供适配版本。
+    远程仓库插件（带 ``repo``）在索引里写的 ``framework`` / ``requires`` /
+    ``requires_plugins`` 都不读取；只有合并进来的 ``meta.yml`` 才能提供。
     """
     if _is_repo_entry(data) and not allow_repo_requirement:
         data = {
@@ -109,6 +110,8 @@ class PluginEntry:
     is_dir: bool = True
     res: list = field(default_factory=list)
     requirement: PluginRequirement = field(default_factory=PluginRequirement)
+    requires_plugins: dict[str, str] = field(default_factory=dict)
+    """依赖的其他插件：``{插件标识: 版本约束}``"""
     short_desc: str = ""
     """一句话简介，列表页优先展示"""
     icon: str = ""
@@ -166,6 +169,10 @@ class PluginEntry:
             is_dir=bool(data.get("is_dir", True)),
             res=res_list,
             requirement=requirement,
+            requires_plugins={
+                dependency.name: dependency.constraint
+                for dependency in requirement.plugins
+            },
             short_desc=str(data.get("short_desc") or ""),
             icon=str(data.get("icon") or ""),
             links=_string_map(data.get("links")),
@@ -199,15 +206,21 @@ def normalize_entry(name: str, data: Mapping) -> dict:
     entry["type"] = normalize_type(entry.get("type") or entry.get("plugin_type"))
     requirement = _requirement_from_entry(entry)
     if _is_repo_entry(entry):
-        # 远程仓库插件的适配版本只由自身 meta.yml 提供；索引不要求写
-        # framework / requires，写了也不读取、不再记录。
+        # 远程仓库插件的适配版本与插件依赖只由自身 meta.yml 提供；索引不要求写
+        # framework / requires / requires_plugins，写了也不读取、不再记录。
         entry.pop("framework", None)
         entry.pop("requires", None)
+        entry.pop("requires_plugins", None)
     else:
         entry["framework"] = requirement.framework
         # 新字段名与旧字段名同时给出：新索引可以只写 requires，
         # 下游仍按 framework 读，不用一次改完。
         entry["requires"] = requirement.framework
+        raw_plugins = entry.get("requires_plugins")
+        try:
+            entry["requires_plugins"] = normalize_requires_plugins(raw_plugins)
+        except ValueError:
+            entry["requires_plugins"] = raw_plugins
     # lkapi 版本约束已弃用：旧字段读取时忽略，也不再向下游输出。
     entry.pop("lkapi", None)
     entry.pop("requires_lkapi", None)

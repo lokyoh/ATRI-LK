@@ -6,6 +6,7 @@ from nonebot.params import ArgPlainText, CommandArg
 from ATRI.exceptions import PluginError, friendly_error
 from ATRI.message import MessageBuilder, PageMessage
 from ATRI.permission import MASTER
+from ATRI.plugin_deps import installed_plugin_versions
 from ATRI.service import Service, ServiceTools
 
 from .compat import PluginRequirement
@@ -42,7 +43,7 @@ def _requirement_text(requirement: PluginRequirement) -> str:
 
 
 def _compat_text(entry: PluginEntry) -> str:
-    r = check_compat(entry.requirement)
+    r = check_compat(entry.requirement, installed_plugin_versions())
     if r.status == "supported":
         return ""
     if r.status == "unknown":

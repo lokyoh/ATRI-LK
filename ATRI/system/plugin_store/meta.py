@@ -77,20 +77,20 @@ def _sync_requirement_aliases(meta: Mapping) -> dict:
 async def resolve_entry(cls, plugin_name: str) -> PluginEntry:
     """取一条插件记录，仓库型插件以远端 ``meta.yml`` 为准。
 
-    适配版本（``requires``；旧名 ``framework`` 仅 ``meta.yml`` 兼容）必须看
-    仓库当前声明的：索引里的可能已经落后于仓库实际内容。远程仓库插件在
-    索引里写不写 ``framework`` / ``requires`` 都不影响结果，也不读取；远端
-    拿不到时退回本地 ``meta.yml``。
+    适配版本（``requires``；旧名 ``framework`` 仅 ``meta.yml`` 兼容）与插件
+    互依赖必须看仓库当前声明的：索引里的可能已经落后于仓库实际内容。远程
+    仓库插件在索引里写不写 ``framework`` / ``requires`` / ``requires_plugins``
+    都不影响结果，也不读取；远端拿不到时退回本地 ``meta.yml``。
     """
     if plugin_name not in cls.plugin_list:
         raise PluginError(f"找不到插件 {plugin_name}")
     raw = cls.plugin_list[plugin_name]
     if isinstance(raw, Mapping) and str(raw.get("repo") or "").strip():
-        # 清掉旧索引/缓存里可能残留的适配版本字段，避免合并时被当成声明。
+        # 清掉旧索引/缓存里可能残留的适配版本与插件依赖字段，避免合并时被当成声明。
         raw = {
             key: value
             for key, value in raw.items()
-            if key not in ("framework", "requires")
+            if key not in ("framework", "requires", "requires_plugins")
         }
     entry = PluginEntry.from_mapping(plugin_name, raw)
     if not entry.repo:

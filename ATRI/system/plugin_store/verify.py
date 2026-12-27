@@ -2,6 +2,8 @@ from pathlib import Path
 
 import yaml
 
+from ATRI.plugin_deps import parse_requires_plugins
+
 
 def validate_plugin_files(root: Path, is_dir: bool) -> list[str]:
     """安装前静态检查插件包，返回问题列表（空表示通过）。
@@ -42,5 +44,9 @@ def validate_plugin_files(root: Path, is_dir: bool) -> list[str]:
                 problems.append("meta.yml 顶层应为映射")
             elif not str(meta.get("version") or "").strip():
                 problems.append("meta.yml 缺少 version")
+            try:
+                parse_requires_plugins(meta.get("requires_plugins"))
+            except ValueError as e:
+                problems.append(f"meta.yml 的 requires_plugins 格式错误：{e}")
 
     return problems

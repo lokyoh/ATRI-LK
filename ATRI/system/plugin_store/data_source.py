@@ -5,6 +5,7 @@ import anyio
 
 from ATRI.exceptions import PluginError as PluginError
 from ATRI.log import log as log
+from ATRI.plugin_deps import installed_plugin_versions
 from ATRI.plugin_meta import apply_meta_override
 from ATRI.utils import request as request
 
@@ -75,8 +76,14 @@ class PluginManager:
         return await meta.resolve_entries(cls, names)
 
     @classmethod
-    def compat(cls, entry: PluginEntry) -> CompatResult:
-        return check_compat(entry.requirement)
+    def compat(
+        cls,
+        entry: PluginEntry,
+        installed: Mapping[str, str | None] | None = None,
+    ) -> CompatResult:
+        if installed is None:
+            installed = installed_plugin_versions()
+        return check_compat(entry.requirement, installed)
 
     @classmethod
     async def install_plugin(

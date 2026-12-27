@@ -15,6 +15,7 @@ EDITABLE_FIELDS = (
     "links",
     "platforms",
     "requires",
+    "requires_plugins",
 )
 
 

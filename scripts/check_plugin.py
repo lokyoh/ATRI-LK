@@ -6,6 +6,7 @@ import contextlib
 import re
 import sys
 from collections import defaultdict
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -25,6 +26,130 @@ SKIP_DIRS = frozenset(
     }
 )
 VERSION_RE = re.compile(r"^[vV]?\d+(?:\.\d+)*$")
+DEP_NAME_RE = re.compile(r"^[^\s<>=!~,]+$")
+DEP_TEXT_RE = re.compile(r"^([^\s<>=!~,]+)\s*(.*)$")
+DEP_CLAUSE_RE = re.compile(r"^(==|!=|>=|<=|~=|>|<)?\s*[vV]?(\d+(?:\.\d+)*)$")
+
+
+def _dep_constraint_valid(value) -> bool:
+    if value is None:
+        return True
+    if isinstance(value, bool):
+        return False
+    text = str(value).strip()
+    if not text or text == "*":
+        return True
+    for raw in text.split(","):
+        if not raw.strip() or not DEP_CLAUSE_RE.match(raw.strip()):
+            return False
+    return True
+
+
+def check_requires_plugins(meta: dict, meta_path: Path) -> list[Issue]:
+    if "requires_plugins" not in meta:
+        return []
+    value = meta.get("requires_plugins")
+    if value is None:
+        return []
+    issues: list[Issue] = []
+    seen: dict[str, str] = {}
+    if isinstance(value, Mapping):
+        for raw_name, raw_constraint in value.items():
+            name = str(raw_name).strip()
+            if not name or not DEP_NAME_RE.match(name):
+                issues.append(
+                    Issue(
+                        "error",
+                        "meta-requires-plugins",
+                        f"requires_plugins 的插件标识不合法：{raw_name!r}",
+                        meta_path,
+                    )
+                )
+                continue
+            if not _dep_constraint_valid(raw_constraint):
+                issues.append(
+                    Issue(
+                        "error",
+                        "meta-requires-plugins",
+                        f"依赖插件 {name} 的版本约束不合法：{raw_constraint!r}",
+                        meta_path,
+                    )
+                )
+                continue
+            constraint = (
+                str(raw_constraint).strip() if raw_constraint is not None else ""
+            )
+            if constraint == "*":
+                constraint = ""
+            if name in seen and seen[name] != constraint:
+                issues.append(
+                    Issue(
+                        "error",
+                        "meta-requires-plugins",
+                        f"依赖插件 {name} 重复声明且版本约束不一致",
+                        meta_path,
+                    )
+                )
+            seen[name] = constraint
+        return issues
+    if isinstance(value, str | list | tuple):
+        items = [value] if isinstance(value, str) else list(value)
+        for item in items:
+            if not isinstance(item, str):
+                issues.append(
+                    Issue(
+                        "error",
+                        "meta-requires-plugins",
+                        f"插件依赖声明不合法：{item!r}",
+                        meta_path,
+                    )
+                )
+                continue
+            match = DEP_TEXT_RE.match(item.strip())
+            if not match:
+                issues.append(
+                    Issue(
+                        "error",
+                        "meta-requires-plugins",
+                        f"插件依赖声明不合法：{item!r}",
+                        meta_path,
+                    )
+                )
+                continue
+            name = match.group(1).strip()
+            constraint = match.group(2).strip()
+            if not _dep_constraint_valid(constraint):
+                issues.append(
+                    Issue(
+                        "error",
+                        "meta-requires-plugins",
+                        f"依赖插件 {name} 的版本约束不合法：{constraint!r}",
+                        meta_path,
+                    )
+                )
+                continue
+            if constraint == "*":
+                constraint = ""
+            if name in seen and seen[name] != constraint:
+                issues.append(
+                    Issue(
+                        "error",
+                        "meta-requires-plugins",
+                        f"依赖插件 {name} 重复声明且版本约束不一致",
+                        meta_path,
+                    )
+                )
+            seen[name] = constraint
+        return issues
+    issues.append(
+        Issue(
+            "error",
+            "meta-requires-plugins",
+            "requires_plugins 应为映射或列表",
+            meta_path,
+        )
+    )
+    return issues
 
 
 @dataclass
@@ -148,6 +273,7 @@ def check_meta(root: Path) -> list[Issue]:
                 )
             )
             break
+    issues.extend(check_requires_plugins(meta, meta_path))
     return issues
 
 

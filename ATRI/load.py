@@ -5,8 +5,19 @@ from dataclasses import asdict, dataclass
 from importlib import metadata
 from pathlib import Path
 
+import yaml
+
 from ATRI import driver
 from ATRI.log import log
+from ATRI.plugin_deps import (
+    PluginNode,
+    check_dependencies,
+    installed_plugin_versions,
+    parse_requires_plugins,
+    plan_load_order,
+    service_version_for_module,
+)
+from ATRI.plugin_meta import apply_meta_override
 from ATRI.utils.package_manager import PackageManager
 
 package_requirements = {}
@@ -94,6 +105,138 @@ def _plugin_dir_for(directory: str, module_name: str) -> Path:
     return base.joinpath(*module_name.split(".")[len(base.parts) :])
 
 
+def _plugin_meta_path(directory: str, module_name: str) -> Path | None:
+    plugin_path = _plugin_dir_for(directory, module_name)
+    if not plugin_path.is_dir():
+        return None
+    return plugin_path / "meta.yml"
+
+
+def _meta_path_for_module(module_name: str) -> Path | None:
+    plugin_path = Path(*module_name.split("."))
+    if not plugin_path.is_dir():
+        return None
+    return plugin_path / "meta.yml"
+
+
+def _read_plugin_meta(meta_path: Path | None, plugin_id: str) -> dict:
+    """读取插件 ``meta.yml`` 并叠加本地元数据覆盖。
+
+    读不到、解析失败或顶层不是映射时不阻断旧插件加载，按未声明处理；
+    但格式非法的 ``requires_plugins`` 会在构造节点时明确失败。
+    """
+    if meta_path is None or not meta_path.is_file():
+        return {}
+    try:
+        raw = yaml.safe_load(meta_path.read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError) as e:
+        log.warning(f"读取插件 {plugin_id} 的 meta.yml 失败，按未声明依赖处理：{e}")
+        return {}
+    if not isinstance(raw, dict):
+        log.warning(f"插件 {plugin_id} 的 meta.yml 顶层应为映射，已按未声明处理")
+        return {}
+    name = str(raw.get("name") or "").strip()
+    return apply_meta_override(name or plugin_id, raw)
+
+
+def _make_plugin_node(plugin_id: str, module_name: str, meta: dict) -> PluginNode:
+    dependencies = ()
+    error = ""
+    try:
+        dependencies = parse_requires_plugins(meta.get("requires_plugins"))
+    except ValueError as e:
+        error = f"requires_plugins 配置错误：{e}"
+    aliases = []
+    meta_name = str(meta.get("name") or "").strip()
+    if meta_name:
+        aliases.append(meta_name)
+    return PluginNode(
+        plugin_id=plugin_id,
+        module=module_name,
+        aliases=tuple(aliases),
+        dependencies=dependencies,
+        version=str(meta.get("version") or "").strip(),
+        error=error,
+    )
+
+
+def _loaded_dependency_map() -> dict[str, str]:
+    """当前已加载插件可对外提供的依赖标识与版本。"""
+    versions = installed_plugin_versions()
+    for record in _LOAD_REPORT.values():
+        if record.status != "loaded":
+            continue
+        version = ""
+        meta = _read_plugin_meta(_meta_path_for_module(record.module), record.name)
+        meta_name = ""
+        if meta:
+            version = str(meta.get("version") or "").strip()
+            meta_name = str(meta.get("name") or "").strip()
+        if not version:
+            version = service_version_for_module(record.module)
+        aliases = {
+            record.name,
+            record.module,
+            record.module.rsplit(".", 1)[-1],
+            meta_name,
+        }
+        for alias in sorted(aliases):
+            if alias and alias not in versions:
+                versions[alias] = version
+    return versions
+
+
+def _validate_single_plugin_dependencies(
+    plugin_name: str, module_name: str, meta: dict
+) -> None:
+    node = _make_plugin_node(plugin_name, module_name, meta)
+    if node.error:
+        raise RuntimeError(node.error)
+    if not node.dependencies:
+        return
+    self_aliases = {
+        plugin_name,
+        module_name,
+        module_name.rsplit(".", 1)[-1],
+        *node.aliases,
+    }
+    installed = _loaded_dependency_map()
+    for dependency in node.dependencies:
+        if dependency.name in self_aliases:
+            raise RuntimeError(f"循环依赖：{dependency.name} -> {dependency.name}")
+    result = check_dependencies(node.dependencies, installed)
+    if not result.ok:
+        raise RuntimeError(f"插件依赖未满足：{result.reason}")
+
+
+def _node_dependency_error(
+    node: PluginNode,
+    resolved: dict[str, str | None],
+    loaded_versions: dict[str, str],
+    external: dict[str, str],
+) -> str:
+    installed: dict[str, str | None] = {}
+    problems: list[str] = []
+    for dependency in node.dependencies:
+        target = resolved.get(dependency.name)
+        if target is not None:
+            if target not in loaded_versions:
+                problems.append(f"依赖插件 {dependency.name} 加载失败")
+            else:
+                installed[dependency.name] = loaded_versions[target]
+            continue
+        if dependency.name not in external:
+            problems.append(f"缺少依赖插件 {dependency.name}")
+            continue
+        installed[dependency.name] = external[dependency.name]
+    if problems:
+        return "；".join(problems)
+    result = check_dependencies(node.dependencies, installed)
+    if result.ok:
+        return ""
+    return f"插件依赖未满足：{result.reason}"
+
+
 @dataclass
 class PluginLoadRecord:
     """一次插件加载的结果，供 WebUI 与排障使用。"""
@@ -146,6 +289,8 @@ def load_plugin_with_report(plugin_name: str, module: str):
     import nonebot
 
     try:
+        meta = _read_plugin_meta(_meta_path_for_module(module), plugin_name)
+        _validate_single_plugin_dependencies(plugin_name, module, meta)
         nonebot.load_plugin(module)
     except Exception as e:
         error = f"{type(e).__name__}: {e}"
@@ -163,23 +308,58 @@ def plugin_load_failures() -> list[dict]:
 
 
 def _load_tree(directory: str, source: str) -> None:
-    """逐个加载目录下的插件，并把结果写进加载报告。
+    """按 ``requires_plugins`` 拓扑顺序加载目录下的插件，并写进加载报告。
 
     ``nonebot.load_plugins`` 会把单插件的导入异常吞进日志、只返回成功的集合，
     排障时看不出哪个插件没起来、为什么。这里用同样的 ``PluginManager`` 发现
-    插件，但逐个导入并捕获异常，失败不影响其他插件。
+    插件，解析每个插件的 ``meta.yml`` 依赖声明，先拓扑排序再逐个导入；单个
+    插件失败（声明错误、依赖缺失、版本不符、循环依赖或导入异常）只影响它
+    自己和下游，不阻断无关插件。
     """
     from nonebot.plugin.manager import PluginManager, _managers
 
     manager = PluginManager(search_path=[directory])
     _managers.append(manager)
-    for plugin_id, module_name in sorted(manager.controlled_modules.items()):
+    discovered = sorted(manager.controlled_modules.items())
+    nodes: dict[str, PluginNode] = {}
+    for plugin_id, module_name in discovered:
+        meta = _read_plugin_meta(_plugin_meta_path(directory, module_name), plugin_id)
+        nodes[plugin_id] = _make_plugin_node(plugin_id, module_name, meta)
+    external = _loaded_dependency_map()
+    plan = plan_load_order(nodes, external=external)
+
+    for plugin_id, module_name in discovered:
+        reason = plan.failures.get(plugin_id)
+        if not reason:
+            continue
+        _LOAD_REPORT[module_name] = PluginLoadRecord(
+            name=plugin_id,
+            module=module_name,
+            source=source,
+            status="failed",
+            error=reason,
+        )
+        log.error(f"插件 {plugin_id} 加载失败：{reason}")
+
+    loaded_versions: dict[str, str] = {}
+    for plugin_id in plan.order:
+        node = nodes[plugin_id]
+        module_name = node.module
         record = PluginLoadRecord(
             name=plugin_id,
             module=module_name,
             source=source,
             status="loaded",
         )
+        dependency_error = _node_dependency_error(
+            node, plan.resolved.get(plugin_id, {}), loaded_versions, external
+        )
+        if dependency_error:
+            record.status = "failed"
+            record.error = dependency_error
+            _LOAD_REPORT[module_name] = record
+            log.error(f"插件 {plugin_id} 加载失败：{dependency_error}")
+            continue
         try:
             site = activate_plugin_site_packages(
                 _plugin_dir_for(directory, module_name)
@@ -193,6 +373,10 @@ def _load_tree(directory: str, source: str) -> None:
             record.status = "failed"
             record.error = f"{type(e).__name__}: {e}"
             log.opt(exception=e).error(f"插件 {plugin_id} 加载失败")
+        else:
+            loaded_versions[plugin_id] = (
+                service_version_for_module(module_name) or node.version
+            )
         _LOAD_REPORT[module_name] = record
     records = [r for r in _LOAD_REPORT.values() if r.source == source]
     failed = sum(1 for r in records if r.status == "failed")

@@ -340,6 +340,80 @@ def test_plugin_entry_inherits_fallback_type_and_author():
     assert entry.author == "l_o_o_k"
 
 
+@pytest.mark.parametrize("field", ["framework", "requires"])
+def test_repo_entry_ignores_index_requirement_fields(field):
+    entry = _data_source().PluginEntry.from_mapping(
+        "仓库插件",
+        {"repo": "https://github.com/x/y", field: "0.24"},
+    )
+
+    assert entry.requirement.framework == ""
+
+
+@pytest.mark.parametrize("field", ["framework", "requires"])
+def test_get_entry_repo_ignores_stale_index_requirement(monkeypatch, field):
+    data_source = _data_source()
+    monkeypatch.setattr(
+        data_source.PluginManager,
+        "plugin_list",
+        {
+            "仓库插件": {
+                "repo": "https://github.com/x/y",
+                "version": "github",
+                field: "0.20",
+            }
+        },
+    )
+    monkeypatch.setattr(_state(), "_meta_cache", {})
+    monkeypatch.setattr(_state(), "_meta_failures", {})
+    monkeypatch.setattr(
+        data_source.PluginManager, "read_local_meta", staticmethod(lambda *a: {})
+    )
+
+    async def boom(repo):
+        raise data_source.PluginError("网络不通")
+
+    monkeypatch.setattr(
+        data_source.PluginManager, "get_github_plugin_meta", staticmethod(boom)
+    )
+
+    entry = asyncio.run(data_source.PluginManager.get_entry("仓库插件"))
+
+    assert entry.requirement.framework == ""
+
+
+@pytest.mark.parametrize("field", ["framework", "requires"])
+def test_get_entry_repo_index_requirement_does_not_leak_via_meta_merge(
+    monkeypatch, field
+):
+    data_source = _data_source()
+    monkeypatch.setattr(
+        data_source.PluginManager,
+        "plugin_list",
+        {
+            "仓库插件": {
+                "repo": "https://github.com/x/y",
+                "version": "github",
+                field: "0.20",
+            }
+        },
+    )
+    monkeypatch.setattr(_state(), "_meta_cache", {})
+    monkeypatch.setattr(_state(), "_meta_failures", {})
+
+    async def fake_meta(repo):
+        return {"version": "2.0.0"}
+
+    monkeypatch.setattr(
+        data_source.PluginManager, "get_github_plugin_meta", staticmethod(fake_meta)
+    )
+
+    entry = asyncio.run(data_source.PluginManager.get_entry("仓库插件"))
+
+    assert entry.version == "2.0.0"
+    assert entry.requirement.framework == ""
+
+
 def test_get_entry_merges_remote_meta(monkeypatch):
     data_source = _data_source()
     monkeypatch.setattr(

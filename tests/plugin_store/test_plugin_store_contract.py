@@ -117,6 +117,17 @@ def test_normalize_entry_emits_new_fields():
     assert data["platforms"] == ["qq"]
 
 
+@pytest.mark.parametrize("field", ["framework", "requires"])
+def test_normalize_entry_repo_plugin_drops_and_ignores_requirement_fields(field):
+    data = _entries().normalize_entry(
+        "仓库插件",
+        {"repo": "https://github.com/x/y", field: "0.30"},
+    )
+
+    assert "framework" not in data
+    assert "requires" not in data
+
+
 # ---------------------------------------------------------------- 安装拦截
 
 

@@ -64,6 +64,28 @@ def to_plugin_path(path: str | Path) -> Path:
     return _no_parent_refs(Path(*parts))
 
 
+_REQUIREMENT_KEYS = ("framework", "requires")
+
+
+def _is_repo_entry(data: Mapping) -> bool:
+    return bool(str(data.get("repo") or "").strip())
+
+
+def _requirement_from_entry(
+    data: Mapping, *, allow_repo_requirement: bool = False
+) -> PluginRequirement:
+    """解析框架要求。
+
+    远程仓库插件（带 ``repo``）在索引里写的 ``framework`` / ``requires``
+    都不读取；只有合并进来的 ``meta.yml`` 才能提供适配版本。
+    """
+    if _is_repo_entry(data) and not allow_repo_requirement:
+        data = {
+            key: value for key, value in data.items() if key not in _REQUIREMENT_KEYS
+        }
+    return PluginRequirement.from_mapping(data)
+
+
 @dataclass
 class PluginEntry:
     """商店里的一条插件记录。
@@ -116,12 +138,15 @@ class PluginEntry:
         *,
         fallback_type: str = "",
         fallback_author: str = "",
+        allow_repo_requirement: bool = False,
     ) -> "PluginEntry":
         """由 ``plugin.json`` 条目或 ``meta.yml`` 映射构造记录。"""
         data = data or {}
         version = str(data.get("version") or "")
         repo = str(data.get("repo") or "").strip()
-        requirement = PluginRequirement.from_mapping(data)
+        requirement = _requirement_from_entry(
+            data, allow_repo_requirement=allow_repo_requirement
+        )
         if fallback_type and not requirement.type:
             requirement = PluginRequirement(
                 type=fallback_type,
@@ -172,11 +197,17 @@ def normalize_entry(name: str, data: Mapping) -> dict:
     entry["author"] = str(entry.get("author") or "")
     entry["is_dir"] = bool(entry.get("is_dir", True))
     entry["type"] = normalize_type(entry.get("type") or entry.get("plugin_type"))
-    requirement = PluginRequirement.from_mapping(entry)
-    entry["framework"] = requirement.framework
-    # 新字段名与旧字段名同时给出：新索引可以只写 requires，
-    # 下游仍按 framework 读，不用一次改完。
-    entry["requires"] = requirement.framework
+    requirement = _requirement_from_entry(entry)
+    if _is_repo_entry(entry):
+        # 远程仓库插件的适配版本只由自身 meta.yml 提供；索引不要求写
+        # framework / requires，写了也不读取、不再记录。
+        entry.pop("framework", None)
+        entry.pop("requires", None)
+    else:
+        entry["framework"] = requirement.framework
+        # 新字段名与旧字段名同时给出：新索引可以只写 requires，
+        # 下游仍按 framework 读，不用一次改完。
+        entry["requires"] = requirement.framework
     # lkapi 版本约束已弃用：旧字段读取时忽略，也不再向下游输出。
     entry.pop("lkapi", None)
     entry.pop("requires_lkapi", None)

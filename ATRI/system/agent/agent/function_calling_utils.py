@@ -5,7 +5,9 @@ import time
 from ATRI.adapter.channel import SendResult, not_sent
 
 
-async def send_markdown_document(data, payload: dict) -> tuple[str, SendResult]:
+async def send_markdown_document(
+    data, payload: dict, *, apply_hooks: bool = True
+) -> tuple[str, SendResult]:
     """把 ``{title, body}`` 渲染成卡片并发出去，返回 ``(md 文件名, 发送结果)``。
 
     真正的协议选择与失败回落交给 ``sender.send_markdown``（S3 的通道契约）：
@@ -26,7 +28,10 @@ async def send_markdown_document(data, payload: dict) -> tuple[str, SendResult]:
     if send_markdown is None:
         result = not_sent("发送通道不支持 Markdown")
     else:
-        result = await send_markdown(document)
+        try:
+            result = await send_markdown(document, apply_hooks=apply_hooks)
+        except TypeError:
+            result = await send_markdown(document)
     if result.sent:
         md_ref = getattr(data.sender, "md_refs", None)
         if isinstance(md_ref, list):

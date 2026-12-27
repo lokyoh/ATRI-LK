@@ -5,7 +5,7 @@ import copy
 import json
 import os
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, ClassVar
@@ -198,9 +198,9 @@ class PluginConfig:
 
         return _unsubscribe
 
-    def _notify(self, source: str) -> None:
-        if not self._subscribers:
-            return
+    def _notify(self, source: str, changed: Iterable[str] | None = None) -> None:
+        from ATRI import hooks as atri_hooks
+        from ATRI import trace as atri_trace
         from ATRI.log import log
 
         for callback in list(self._subscribers):
@@ -208,6 +208,22 @@ class PluginConfig:
                 callback(self)
             except Exception as e:
                 log.error(f"[{self.service}] 配置订阅回调失败（{source}）：{e}")
+
+        changed_keys = tuple(str(key) for key in (changed or ()))
+        atri_hooks.notify_config_changed(
+            atri_hooks.ConfigChangeContext(
+                service=self.service,
+                config=self,
+                source=source,
+                changed=changed_keys,
+                recorder=atri_trace.current(),
+            )
+        )
+
+    @staticmethod
+    def _changed_keys(before: dict[str, Any], after: dict[str, Any]) -> tuple[str, ...]:
+        keys = set(before) | set(after)
+        return tuple(sorted(key for key in keys if before.get(key) != after.get(key)))
 
     def reload(self, *, notify: bool = True) -> PluginConfig:
         """重新从磁盘读取配置，让外部改动无需重启即可生效。
@@ -226,7 +242,10 @@ class PluginConfig:
             if self.auto_save:
                 self.save()
             if notify and self._data != previous:
-                self._notify("reload")
+                self._notify(
+                    "reload",
+                    changed=self._changed_keys(previous, self._data),
+                )
             return self
 
         try:
@@ -262,7 +281,10 @@ class PluginConfig:
             return self
 
         if notify and self._data != previous:
-            self._notify("reload")
+            self._notify(
+                "reload",
+                changed=self._changed_keys(previous, self._data),
+            )
         return self
 
     @classmethod
@@ -452,7 +474,7 @@ class PluginConfig:
         node[keys[-1]] = value
         if auto_save if auto_save is not None else self.auto_save:
             self.save()
-        self._notify("set")
+        self._notify("set", changed=(keys[0],))
         return self
 
     def update(self, updates: dict):
@@ -485,7 +507,8 @@ class PluginConfig:
             raise
         if self.auto_save:
             self.save()
-        self._notify("update")
+        changed = tuple(dict.fromkeys(str(key).split(".", 1)[0] for key in updates))
+        self._notify("update", changed=changed)
         return self
 
     def _apply_update(self, path: str, value: Any, pending_filled: list[str]) -> None:

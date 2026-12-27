@@ -169,17 +169,48 @@ class Channel:
                     await asyncio.sleep(RETRY_DELAY)
         return last
 
-    async def send_text(self, text) -> SendResult:
+    async def _prepare_outbound(self, messages: list[str]) -> list[str]:
+        from ATRI import hooks as atri_hooks
+        from ATRI import trace as atri_trace
+
+        recorder = atri_trace.current()
+        ctx = atri_hooks.OutgoingContext(
+            messages=list(messages),
+            target=str(getattr(self, "chat_id", "") or ""),
+            source="channel",
+            trace_id=recorder.trace_id if recorder is not None else "",
+            recorder=recorder,
+        )
+        return await atri_hooks.dispatch_before_send(ctx)
+
+    async def send_text(self, text, *, apply_hooks: bool = True) -> SendResult:
         body = str(text or "").strip()
         if not body:
             return not_sent("内容为空")
-        return await self.send(body)
+        chunks = [body]
+        if apply_hooks:
+            chunks = await self._prepare_outbound(chunks)
+            if not chunks:
+                return not_sent("内容被钩子取消")
+        result = SENT
+        for chunk in chunks:
+            result = await self.send(chunk)
+            if result.outcome is not SendOutcome.SENT:
+                return result
+        return result
 
-    async def send_markdown(self, document: str) -> SendResult:
+    async def send_markdown(
+        self, document: str, *, apply_hooks: bool = True
+    ) -> SendResult:
         """发送 Markdown；QQ 官方卡片失败时回落纯文本。"""
         body = str(document or "").strip()
         if not body:
             return not_sent("内容为空")
+        if apply_hooks:
+            chunks = await self._prepare_outbound([body])
+            if not chunks:
+                return not_sent("内容被钩子取消")
+            body = "\n\n".join(chunks)
 
         if self.mtype == 1:
             from ATRI.message import QQMessage
@@ -190,7 +221,7 @@ class Channel:
                 # 已送达或状态未知（超时）都不能再发一遍纯文本：
                 # 后者平台可能已经收到，回落就是第二条。
                 return result
-            fallback = await self.send_text(body)
+            fallback = await self.send_text(body, apply_hooks=False)
             if fallback.sent:
                 return sent("markdown_fallback")
             return fallback
@@ -201,7 +232,7 @@ class Channel:
 
             image = await md_to_pic(body)
         except Exception as exc:
-            fallback = await self.send_text(body)
+            fallback = await self.send_text(body, apply_hooks=False)
             if fallback.sent:
                 return sent("markdown_fallback")
             return SendResult(fallback.outcome, error=str(exc), detail="render_failed")
@@ -210,7 +241,7 @@ class Channel:
         if result.outcome is not SendOutcome.NOT_SENT:
             # 同 QQ 卡片：超时属于未知，不能再补一条纯文本。
             return result
-        fallback = await self.send_text(body)
+        fallback = await self.send_text(body, apply_hooks=False)
         if fallback.sent:
             return sent("markdown_fallback")
         return fallback

@@ -1,4 +1,3 @@
-import asyncio
 import inspect
 import json
 import re
@@ -29,6 +28,7 @@ from nonebot.typing import (
 from pydantic import Field
 
 from ATRI import driver
+from ATRI import hooks as atri_hooks
 from ATRI.auth import ban as auth_ban
 from ATRI.auth.reason import BlockReason
 from ATRI.command_manager import command_registry
@@ -722,13 +722,76 @@ class Service:
 
     def on_startup(self, func):
         """注册一个启动时执行的函数"""
+
+        async def _runner():
+            await atri_hooks.run_callback(func, owner=self.service, label="启动回调")
+
         if not self.driver_started:
-            driver().on_startup(func)
+            driver().on_startup(_runner)
         else:
-            if (func.__code__.co_flags & 80) != 0:
-                asyncio.run(func())
-            else:
-                func()
+            atri_hooks.invoke_now(func, owner=self.service, label="启动回调")
+        return func
+
+    def on_shutdown(self, func):
+        """注册一个进程退出时执行的函数"""
+
+        async def _runner():
+            await atri_hooks.run_callback(func, owner=self.service, label="退出回调")
+
+        driver().on_shutdown(_runner)
+        return func
+
+    def on_message_received(self, func=None, *, priority: int = 100):
+        """注册消息到达前的钩子；返回原函数，可作装饰器。"""
+        if func is None:
+
+            def _decorator(handler):
+                return self.on_message_received(handler, priority=priority)
+
+            return _decorator
+        atri_hooks.register(
+            atri_hooks.HOOK_MESSAGE_RECEIVED,
+            func,
+            owner=self.service,
+            priority=priority,
+        )
+        return func
+
+    def on_before_send(self, func=None, *, priority: int = 100):
+        """注册发送前的文本钩子；返回原函数，可作装饰器。"""
+        if func is None:
+
+            def _decorator(handler):
+                return self.on_before_send(handler, priority=priority)
+
+            return _decorator
+        atri_hooks.register(
+            atri_hooks.HOOK_BEFORE_SEND,
+            func,
+            owner=self.service,
+            priority=priority,
+        )
+        return func
+
+    def on_config_change(self, func=None, *, priority: int = 100):
+        """注册插件配置变更钩子；返回原函数，可作装饰器。"""
+        if func is None:
+
+            def _decorator(handler):
+                return self.on_config_change(handler, priority=priority)
+
+            return _decorator
+        atri_hooks.register(
+            atri_hooks.HOOK_CONFIG_CHANGED,
+            func,
+            owner=self.service,
+            priority=priority,
+        )
+        return func
+
+    def unhook(self, hook_name: str, func) -> int:
+        """注销本服务注册的某个钩子。"""
+        return atri_hooks.unhook(hook_name, func, owner=self.service)
 
     @staticmethod
     def rebuild_command_trie():
@@ -803,15 +866,22 @@ class Service:
         # 4. 清理配置缓存，避免重载后读到旧对象
         _invalidate_service_config(self.service)
         # 5. 执行卸载回调，保证在清理结束后再释放资源
-        hooks = list(getattr(self, "_on_unload_handlers", []))
+        callbacks = list(getattr(self, "_on_unload_handlers", []))
         if hasattr(self, "_on_unload_handlers"):
             self._on_unload_handlers.clear()
-        for func in hooks:
-            if not callable(func):
-                continue
-            result = func()
-            if inspect.isawaitable(result):
-                await result
+        try:
+            for func in callbacks:
+                if not callable(func):
+                    continue
+                try:
+                    result = func()
+                    if inspect.isawaitable(result):
+                        await result
+                except Exception as exc:
+                    self.log.opt(exception=exc).warning("服务卸载回调执行失败")
+        finally:
+            # 6. 清理该服务注册的所有钩子，避免热重载后残留或重复触发
+            atri_hooks.clear_owner(service_name)
 
     def on_unload(self, func):
         """注册一个服务卸载时执行的函数"""

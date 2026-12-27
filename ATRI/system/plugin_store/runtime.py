@@ -5,7 +5,7 @@ from pathlib import Path
 
 import nonebot
 
-from ATRI import load, service
+from ATRI import hooks, load, service
 from ATRI.exceptions import PluginError
 from ATRI.log import log
 
@@ -71,6 +71,7 @@ class PluginRuntimeManager:
                 del sys.modules[key]
         load.deactivate_plugin_site_packages(Path(*module_name.split(".")))
         service.ServiceTools.service_list.pop(plugin_name, None)
+        hooks.clear_owner(plugin_name)
         log.info(f"已卸载插件模块：{module_name}")
 
     @staticmethod

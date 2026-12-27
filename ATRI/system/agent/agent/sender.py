@@ -67,11 +67,18 @@ class ChatSender:
             return self._remember(not_sent("没有发送通道"))
         return self._remember(await channel.send(message))
 
-    async def send_text(self, text) -> SendResult:
+    async def send_text(self, text, *, apply_hooks: bool = True) -> SendResult:
         """发送纯文本；各通道都支持。"""
+        channel = self._ensure_channel()
+        if channel is None:
+            return self._remember(not_sent("没有发送通道"))
+        if apply_hooks:
+            return self._remember(await channel.send_text(text))
         return await self.send(text)
 
-    async def send_markdown(self, document: str) -> SendResult:
+    async def send_markdown(
+        self, document: str, *, apply_hooks: bool = True
+    ) -> SendResult:
         """发送 Markdown：QQ 官方发卡片，OneBot 渲染成图片。
 
         QQ 卡片失败时由 channel 自动回落纯文本（S3 的验收项之一）。
@@ -79,7 +86,9 @@ class ChatSender:
         channel = self._ensure_channel()
         if channel is None:
             return self._remember(not_sent("没有发送通道"))
-        return self._remember(await channel.send_markdown(document))
+        return self._remember(
+            await channel.send_markdown(document, apply_hooks=apply_hooks)
+        )
 
     async def send_face(self, face) -> SendResult:
         """发送一个表情消息段。"""

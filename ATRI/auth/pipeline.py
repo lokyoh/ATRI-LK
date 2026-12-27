@@ -6,6 +6,7 @@ from nonebot.matcher import Matcher
 from nonebot.message import event_postprocessor, event_preprocessor, run_preprocessor
 from nonebot.typing import T_State
 
+from ATRI import hooks as lifecycle_hooks
 from ATRI import trace as msg_trace
 from ATRI.bot import withdraw
 from ATRI.log import log
@@ -22,13 +23,31 @@ log.debug("鉴权流水线已加载：GlobalStatus / BotStatus / 服务配置检
 
 
 @event_preprocessor
-async def trace_preprocessor(state: T_State) -> None:
-    """为每个事件创建 trace_id。
+async def trace_preprocessor(state: T_State, bot: Bot, event: Event) -> None:
+    """为每个事件创建 trace_id，再执行消息到达钩子。
 
     event preprocessor 拿到的 ``state`` 才是事件级的；matcher 的
     run preprocessor 拿到的是一份浅拷贝，在那里新建会各记各的。
+    NoneBot 的多个 event preprocessor 并发执行，所以把 trace 创建与
+    ``message.received`` 放在同一个串行回调里，保证钩子能拿到 trace_id。
     """
-    msg_trace.from_state(state)
+    recorder = msg_trace.from_state(state)
+    try:
+        event_type = event.get_type()
+    except Exception:
+        event_type = ""
+    if event_type == "meta_event" or not route_gate(event, bot):
+        return
+    ctx = lifecycle_hooks.IncomingContext(
+        bot=bot,
+        event=event,
+        state=state,
+        trace_id=recorder.trace_id,
+        recorder=recorder,
+    )
+    if not await lifecycle_hooks.dispatch_incoming(ctx):
+        reason = ctx.stop_reason or "被插件钩子终止"
+        raise IgnoredException(f"插件钩子终止了事件：{reason}")
 
 
 @event_postprocessor

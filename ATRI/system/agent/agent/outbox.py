@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import inspect
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -29,17 +28,31 @@ DEFAULT_INTER_MESSAGE_DELAY = 0.4
 
 #: 出站装饰器：``fn(job, messages) -> messages | None``，可同步可异步。
 #: 插件/功能通过 :func:`register_outbound_decorator` 挂进来；内置的内容检查、
-#: @ 与前缀在装饰器之前执行（S2）。
-_OUTBOUND_DECORATORS: list[Callable[[Any, list[str]], Any]] = []
+#: @ 与前缀在装饰器之前执行（S2）。新实现统一走 :mod:`ATRI.hooks` 的
+#: ``message.before_send``，这里只保留旧的调用签名兼容。
+_OUTBOUND_DECORATORS: list[tuple[Callable[[Any, list[str]], Any], Any]] = []
 
 
 def register_outbound_decorator(fn: Callable[[Any, list[str]], Any]) -> None:
     """注册一个出站装饰器；返回 ``None`` 表示不修改。"""
-    if fn not in _OUTBOUND_DECORATORS:
-        _OUTBOUND_DECORATORS.append(fn)
+    if any(existing is fn for existing, _ in _OUTBOUND_DECORATORS):
+        return
+    from ATRI import hooks as atri_hooks
+
+    def _bridge(ctx):
+        return fn(ctx.meta.get("job"), list(ctx.messages))
+
+    handle = atri_hooks.register(
+        atri_hooks.HOOK_BEFORE_SEND,
+        _bridge,
+        owner="__outbound__",
+    )
+    _OUTBOUND_DECORATORS.append((fn, handle))
 
 
 def clear_outbound_decorators() -> None:
+    for _, handle in _OUTBOUND_DECORATORS:
+        handle.unsubscribe()
     _OUTBOUND_DECORATORS.clear()
 
 
@@ -452,18 +465,20 @@ class ChatOutbox:
             cleaned[0] = prefix + cleaned[0]
             self._trace_note("prefix", f"已添加前缀「{prefix}」")
 
-        for fn in list(_OUTBOUND_DECORATORS):
-            try:
-                result = fn(job, list(cleaned))
-                if inspect.isawaitable(result):
-                    result = await result
-            except Exception as exc:
-                log.warning(f"出站装饰器执行失败（忽略）：{exc}")
-                continue
-            if result:
-                cleaned = [str(item) for item in result if str(item or "").strip()]
-                if not cleaned:
-                    break
+        from ATRI import hooks as atri_hooks
+        from ATRI import trace as atri_trace
+
+        recorder = atri_trace.current()
+        data = getattr(job, "data", None)
+        ctx = atri_hooks.OutgoingContext(
+            messages=list(cleaned),
+            target=str(getattr(data, "chat_id", "") or ""),
+            source="agent",
+            trace_id=recorder.trace_id if recorder is not None else "",
+            meta={"job": job},
+            recorder=recorder,
+        )
+        cleaned = await atri_hooks.dispatch_before_send(ctx)
         return cleaned
 
     async def _decorate_document(self, job: ReplyJob, document: str) -> list[str]:
@@ -616,7 +631,7 @@ class ChatOutbox:
 
         document = decorated[0]
         md_file, result = await send_markdown_document(
-            data, {"title": title, "body": body}
+            data, {"title": title, "body": body}, apply_hooks=False
         )
         if outcome_of(result) is not SendOutcome.SENT:
             return result

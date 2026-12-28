@@ -1,0 +1,24 @@
+[tool.poetry]
+name = "atrilk-test-kit"
+version = "0.1.0"
+description = "ATRI-LK 插件测试辅助包：假事件工厂、pytest 夹具与兼容矩阵"
+authors = ["lokyoh <2366360924@qq.com>"]
+license = "GPL-3.0-only"
+readme = "README.md"
+packages = [{ include = "atrilk_test_kit", from = "src" }]
+
+[tool.poetry.dependencies]
+python = "^3.12"
+nonebot2 = "^2.5.0"
+nonebot-adapter-onebot = "^2.4.6"
+pydantic = "^2.8.0"
+nonebug = "^0.4.4"
+pytest = ">=8.0,<10.0"
+packaging = ">=23.0"
+
+[tool.poetry.plugins."pytest11"]
+atrilk_test_kit = "atrilk_test_kit.pytest_plugin"
+
+[build-system]
+requires = ["poetry-core"]
+build-backend = "poetry.core.masonry.api"

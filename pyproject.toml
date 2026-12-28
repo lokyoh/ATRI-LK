@@ -36,6 +36,7 @@ python-multipart = "^0.0.22"
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+pythonpath = ["atrilk_test_kit/src"]
 
 [tool.ruff]
 target-version = "py312"

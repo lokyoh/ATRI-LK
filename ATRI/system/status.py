@@ -15,7 +15,7 @@ from ATRI.system.lkbot.tools.get_pic import local_image
 from ATRI.utils import Limiter
 from ATRI.utils.img_editor import IMGEditor
 
-plugin = Service("状态", "检查 ATRI 状态", "1.1.3", Service.ServiceType.SYSTEM)
+plugin = Service("状态", "检查 ATRI 状态", "1.1.4", Service.ServiceType.SYSTEM)
 
 
 class GetStatusError(BaseBotException):

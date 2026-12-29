@@ -19,7 +19,7 @@ from .data.shop import PURCHASE_PERIOD_LABELS, shops
 from .data.user import PERMANENT_PURCHASE_PERIOD, UserData, users
 from .tools.get_pic import set_local_image_func
 
-PLUGIN_VERSION = "0.12.1"
+PLUGIN_VERSION = "0.12.2"
 """lkbot插件版本"""
 PLUGIN_DIR = Path(".") / "data" / "plugins" / "lkbot"
 """lkbot插件数据路径"""

@@ -20,7 +20,7 @@ from ATRI.utils.img_editor import IMGEditor
 
 from .link import get_or_create_today_fortune, get_today_fortune
 
-plugin = Service("运势", "亚托莉的运势插件", "0.3.0", Service.ServiceType.ENTERTAINMENT)
+plugin = Service("运势", "亚托莉的运势插件", "0.3.1", Service.ServiceType.ENTERTAINMENT)
 
 
 def is_today_file(path) -> bool:

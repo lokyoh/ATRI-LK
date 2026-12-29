@@ -12,7 +12,7 @@ plugin = (
     Service(
         "调度管理",
         "查看与管理各服务的定时任务",
-        "0.1.0",
+        "0.1.1",
         Service.ServiceType.SYSTEM,
     )
     .allow_switch(False)

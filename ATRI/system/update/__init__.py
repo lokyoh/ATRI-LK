@@ -6,7 +6,7 @@ from ATRI.service import Service
 from .config import BETA_BRANCH, OFFICIAL_BRANCH
 
 plugin = (
-    Service("更新", "ATRI-LK的更新服务", "0.6.0", Service.ServiceType.SYSTEM)
+    Service("更新", "ATRI-LK的更新服务", "0.6.1", Service.ServiceType.SYSTEM)
     .allow_switch(False)
     .permission(MASTER)
 )

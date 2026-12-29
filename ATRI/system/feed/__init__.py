@@ -10,7 +10,7 @@ from ATRI.system.lkapi.bot.checker import IsLkUser
 from .data_source import feed_func
 
 plugin = Service(
-    "投喂", "向可爱的亚托莉投喂食物", "0.6.2", Service.ServiceType.ENTERTAINMENT
+    "投喂", "向可爱的亚托莉投喂食物", "0.6.3", Service.ServiceType.ENTERTAINMENT
 )
 
 feed = plugin.on_command("投喂", "向可爱的亚托莉投喂食物", aliases={"投食", "投喂食物"})

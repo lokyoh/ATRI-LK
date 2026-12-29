@@ -277,7 +277,8 @@ async def _send(task: dict) -> bool:
 
     返回这次执行是否已经「收口」：
 
-    - ``True``：送达、状态未知、任务作废，或已达重试上限——不需要再补发；
+    - ``True``：送达、模型明确跳过、状态未知、任务作废，或已达重试上限——
+      不需要再补发；
     - ``False``：明确没送达且还能再试——补发路径要保留库里的任务。
 
     补发路径（``scheduler.restore`` → ``_run_expired``）以前只看「函数有没有
@@ -394,6 +395,9 @@ async def _send(task: dict) -> bool:
             # 周期任务成功后清零，下一次失败重新计数。
             await _persist_task(task)
         log.info(f"定时任务「{task.get('name')}」已唤起 Agent（会话 {chat_id}）")
+    elif outcome is SendOutcome.SKIPPED:
+        # 模型明确调用 skip：这是「此刻不该说」的决定，不是投递失败，不能重试。
+        log.info(f"定时任务「{task.get('name')}」由模型明确跳过（会话 {chat_id}）")
     elif outcome is SendOutcome.UNKNOWN:
         # 超时等无法确认的情况：平台可能已经收到，再重试就是两条。
         log.warning(f"定时任务「{task.get('name')}」发送状态未知，为避免重复不再重试")
@@ -450,6 +454,9 @@ async def _run_agent(
         group_id=group_id,
     )
     if not sender.sent_count:
+        # 明确调用 skip 表示「此刻不想说」，不能当成投递失败去重试。
+        if getattr(sender, "skipped", False):
+            return SendOutcome.SKIPPED
         if sender.last_outcome is SendOutcome.UNKNOWN:
             return SendOutcome.UNKNOWN
         return SendOutcome.NOT_SENT

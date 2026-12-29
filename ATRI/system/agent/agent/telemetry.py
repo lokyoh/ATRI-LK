@@ -117,6 +117,7 @@ class Telemetry:
         failed: bool = False,
         proactive: bool = False,
         mode: str = "chat",
+        skipped: bool = False,
     ) -> None:
         self.record(
             "turn",
@@ -127,6 +128,7 @@ class Telemetry:
             failed=failed,
             proactive=proactive,
             mode=mode,
+            skipped=skipped,
         )
 
     def tool(

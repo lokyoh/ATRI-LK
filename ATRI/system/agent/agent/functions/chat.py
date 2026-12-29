@@ -16,6 +16,7 @@ from ..function_calling import (
 from ..function_permission import FunctionScope
 from ..function_shared import _as_bool, _with_mention
 from ..sender import ChatSender, is_sent
+from ..telemetry import telemetry
 
 
 class SendMessageFunctionCalling(FunctionCalling):
@@ -30,7 +31,7 @@ class SendMessageFunctionCalling(FunctionCalling):
         "例如「解释钓鱼要先抛钩再收线」，"
         "不要写「你好呀，钓鱼要先抛钩哦」这种最终台词。\n"
         "最终怎么说由聊天模型决定；一句话说完一件事，不要拆成几条重复讲。\n"
-        "如果此刻不想说话，就不要再调用任何功能，也不要用正文代替。"
+        "如果此刻不想说话，就调用 skip(reason=...) 明确跳过，不要用正文代替。"
     )
     essential = True
     args: ClassVar = [
@@ -148,6 +149,41 @@ class SayExactFunctionCalling(FunctionCalling):
         if not is_sent(result):
             return "发送失败,请勿再次尝试"
         current_history.add_response(sanitize(text) or text)
+        return None
+
+
+class SkipFunctionCalling(FunctionCalling):
+    function_name = "skip"
+    scope = FunctionScope.CHAT
+    returns_data = False
+    parallel_safe = False
+    essential = True
+    description = (
+        "明确表示本轮不发送任何消息，直接结束思考。\n"
+        "适用于：决定不回复、不想主动开口、或者定时提醒此刻不合适说的时候。\n"
+        "调用后不会发出任何内容，也不会被追问补发。\n"
+        "单独调用即可，不要和 say / md / face 同时使用。"
+    )
+    args: ClassVar[list[FunctionCallingArg]] = [
+        FunctionCallingArg(
+            name="reason",
+            _type="str",
+            description="(可选)不发送的原因，只用于记录与排障",
+        ),
+    ]
+
+    @staticmethod
+    async def call(data: FunctionCallingData):
+        reason = str(data.data.get("reason") or "").strip()
+        sender = data.sender
+        if sender is not None:
+            sender.skipped = True
+            sender.skip_reason = reason
+        telemetry.record(
+            "skip",
+            chat_id=str(data.chat_id or ""),
+            reason=reason or None,
+        )
         return None
 
 

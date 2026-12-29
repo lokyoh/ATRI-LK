@@ -22,6 +22,8 @@ class SendOutcome(str, Enum):
     """确认没发出去（平台拒绝、能力不支持、内容为空）。"""
     UNKNOWN = "unknown"
     """调用中途异常/超时，无法确认对方是否收到。"""
+    SKIPPED = "skipped"
+    """模型明确决定本轮不发送（不是投递失败，不应重试）。"""
 
 
 @dataclass(frozen=True)

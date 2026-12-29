@@ -140,6 +140,31 @@ def test_unknown_is_not_retried(monkeypatch):
     assert settled is True
 
 
+def test_skipped_once_task_is_closed_without_retry(monkeypatch):
+    task = _make_task()
+
+    calls, unregistered, _, settled = _run_send(
+        task, [SendOutcome.SKIPPED], monkeypatch
+    )
+
+    assert len(calls) == 1
+    assert unregistered == ["abc123"]
+    assert settled is True
+    assert "attempts" not in task
+
+
+def test_skipped_recurring_task_is_not_deleted(monkeypatch):
+    task = _make_task(kind="interval")
+
+    calls, unregistered, _, settled = _run_send(
+        task, [SendOutcome.SKIPPED], monkeypatch
+    )
+
+    assert len(calls) == 1
+    assert unregistered == []
+    assert settled is True
+
+
 def test_recurring_task_is_not_deleted(monkeypatch):
     task = _make_task(kind="interval")
 
@@ -243,6 +268,45 @@ def test_run_agent_reports_not_sent_when_nothing_was_spoken(monkeypatch):
     assert sender.sent_count == 0
 
 
+def test_run_agent_reports_skipped_when_model_skips(monkeypatch):
+    mod = _task_mod()
+    sender = _patch_sender(monkeypatch, _FakeSender(skipped=True))
+    monkeypatch.setattr(mod, "has_dialog_model", lambda: True)
+
+    async def noop(*_args, **_kwargs):
+        return None
+
+    monkeypatch.setattr(mod, "run_agent_once", noop)
+
+    assert asyncio.run(mod._run_agent("100000001", FakeBot(), "提醒")) is (
+        SendOutcome.SKIPPED
+    )
+    assert sender.sent_count == 0
+
+
+def test_run_agent_sent_wins_even_if_sender_was_marked_skipped(monkeypatch):
+    mod = _task_mod()
+    _patch_sender(monkeypatch, _FakeSender(sent=["喝水啦"], skipped=True))
+    monkeypatch.setattr(mod, "has_dialog_model", lambda: True)
+
+    async def noop(*_args, **_kwargs):
+        return None
+
+    monkeypatch.setattr(mod, "run_agent_once", noop)
+
+    recorded = []
+    from ATRI.system.agent.agent import history
+
+    monkeypatch.setattr(
+        history, "record_agent_speech", lambda chat_id, text: recorded.append(text)
+    )
+
+    assert asyncio.run(mod._run_agent("100000001", FakeBot(), "提醒")) is (
+        SendOutcome.SENT
+    )
+    assert recorded == [["喝水啦"]]
+
+
 def test_run_agent_reports_unknown_from_sender(monkeypatch):
     mod = _task_mod()
     sender = _patch_sender(monkeypatch, _FakeSender(outcome=SendOutcome.UNKNOWN))
@@ -302,10 +366,12 @@ def test_run_agent_skips_without_dialog_model(monkeypatch):
 
 
 class _FakeSender:
-    def __init__(self, *, sent=None, outcome=None):
+    def __init__(self, *, sent=None, outcome=None, skipped=False):
         self.sent = list(sent or [])
         self.sent_count = len(self.sent)
         self.last_outcome = outcome
+        self.skipped = skipped
+        self.skip_reason = ""
         self.md_refs = []
 
 

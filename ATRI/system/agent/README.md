@@ -203,6 +203,7 @@ Provider 的 `api_key` 列表项必须是 `name` / `key` 对象。模型上的 `
 |---|---|---|
 | `say` | `send_message` | 说话（intent → Chat 渲染） |
 | `say_exact` | — | 逐字发送，唯一跳过 Chat 渲染 |
+| `skip` | — | 明确跳过本轮发送（不发送任何消息，定时任务不重试） |
 | `md` | `send_md_message` | 卡片（intent → Chat 排版；只有文字，支持代码块） |
 | `md_read` | `read_md_message` | 读回自己发过的 Markdown |
 | `face` | `send_face` | 表情（intent → Chat 选表情） |
@@ -250,6 +251,7 @@ thinking 产出 say(intent) / md(intent) / face(intent) / say_exact(text)
        → sender 发送 → 写历史 → 语音回复（可选）
 ```
 
+- 模型决定本轮不发送时调用 `skip(reason=...)`：只结束思考、不触发 forgot-send；定时任务把 `SendOutcome.SKIPPED` 当成明确跳过而非未送达，不再重试。
 - `say` / `md` / `face` 必须经 `chat` 使用点的模型渲染；唯一跳过渲染的是 `say_exact`（代码、命令、引用原文）。
 - `chat` 使用点没有可用模型时：`say` / `md` 用清洗后的 intent 兜底，`face` 丢弃；不借用别的能力。
 - `chat_parallel_render` 打开后 worker 会一次取多条排队任务**并发渲染**，发送仍严格按序；默认关闭。

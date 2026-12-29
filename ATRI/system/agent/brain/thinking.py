@@ -124,6 +124,8 @@ async def _finish_turn(
                 # 非 chat 的 trace 必须能和正常回复区分开。
                 proactive=mode != "chat",
                 mode=mode,
+                skipped=bool(getattr(sender, "skipped", False))
+                and not bool(getattr(sender, "sent_count", 0)),
             )
         except Exception as exc:
             log.debug(f"记录回合埋点失败：{exc}")
@@ -229,6 +231,7 @@ def get_state_prompt() -> str:
 FORGOT_TO_SEND_HINT = (
     "你刚才写的正文不会发送给任何人，只有调用 say 才会真的说出来。"
     '如果那是想说的话，请调用 say(intent="...") 重新发一次；'
+    "如果决定不回复，调用 skip(reason=...) 明确跳过；"
     "如果只是思考，这一轮不要再输出任何功能调用即可结束。"
 )
 
@@ -304,6 +307,7 @@ class ThinkingModel:
             'say(intent="想表达的意思", tone="语气")\n'
             'md(intent="这张卡片要说明什么")\n'
             'face(intent="想表达的情绪")\n'
+            'skip(reason="这一轮不想发送")\n'
             "...\n"
             "# 功能调用返回了数据，你会看到结果并继续思考；"
             "没有返回数据的调用（例如发送消息）只会显示「调用完成」，"
@@ -369,7 +373,8 @@ class ThinkingModel:
                 "#你现在的任务\n"
                 "现在到时间了，这件是你之前给自己定下的提醒：\n"
                 f"{lst_msg}\n"
-                "要不要为此说点什么、说什么，由你决定；不合适就什么都不调用，结束本次思考。\n"
+                "要不要为此说点什么、说什么，由你决定；"
+                "不合适就调用 skip(reason=...) 明确跳过，结束本次思考。\n"
             )
             people = await _describe_addressee(bot, chat_id, user_id, user_info)
             if people:
@@ -379,7 +384,8 @@ class ThinkingModel:
                 "#你现在的情况\n"
                 "这个群现在没有人在跟你说话。\n"
                 f"{lst_msg}\n"
-                "你可以选择主动说点什么，也可以什么都不说（本轮不调用任何功能即可结束）。\n"
+                "你可以选择主动说点什么；不想说就调用 skip(reason=...) 跳过"
+                "（本轮不调用任何功能也会结束）。\n"
             )
         elif mode == "life":
             prompt += (
@@ -418,13 +424,14 @@ class ThinkingModel:
             prompt += (
                 f"现在是{now_text}。\n"
                 "这不需要有人叫你——时间到了，你自己定的提醒该兑现了。\n"
-                "想说什么就调用 say；觉得现在说这个不合适，就不要再调用任何功能。\n\n"
+                "想说什么就调用 say；觉得现在说这个不合适，"
+                "就调用 skip(reason=...) 明确跳过。\n\n"
             )
         elif mode == "initiative":
             prompt += (
                 f"现在时间是{now_text}，没有人 @ 你，也没有可以回应的消息。\n"
                 "如果你想说话，就直接调用 say 把话说出来；"
-                "如果此刻没什么想说的，本轮不要调用任何功能。\n\n"
+                "如果此刻没什么想说的，就调用 skip(reason=...) 跳过。\n\n"
             )
         elif mode == "life":
             # 早间计划同样是「无人触发」：不能走 chat 分支，那条分支会拼出
@@ -432,7 +439,7 @@ class ThinkingModel:
             prompt += (
                 f"现在是{now_text}，没有人叫你，也没有需要回应的消息。\n"
                 "这是新的一天开始，先安排今天怎么过；安排完再决定要不要说早安，"
-                "不想说就不调用任何功能。\n\n"
+                "不想说就调用 skip(reason=...) 跳过。\n\n"
             )
         else:
             prompt += f"现在{await get_name(bot, lst_history.sender, chat_id)}[id:{user_id}]在{lst_history.time}的消息引起了你的注意\n"
@@ -478,6 +485,7 @@ class ThinkingModel:
             + """
 要求：
 - 要说话就调用 say；怎么说话写在它的参数说明里，这里不再重复
+- 决定这一轮不发送任何消息时调用 skip(reason=...)；它会直接结束思考，不要用正文代替沉默
 - 需要逐字发送代码/命令/引用原文时用 say_exact；普通聊天不要用它
 - 调用之前可以写一两句"为什么这样调用"，但不要写情绪描写、不要写最终回复、不要写无关解释
 - 每行一个调用，直接写在正文里，不要用代码块包裹

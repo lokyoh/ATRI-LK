@@ -7,6 +7,7 @@ from .chat import (
     SendFaceFunctionCalling,
     SendMdMessageFunctionCalling,
     SendMessageFunctionCalling,
+    SkipFunctionCalling,
 )
 from .life import (
     GoFunctionCalling,
@@ -49,6 +50,7 @@ from .tasks import (
 FUNCTION_CALLINGS = (
     SendMessageFunctionCalling,
     SayExactFunctionCalling,
+    SkipFunctionCalling,
     CallFunctionCalling,
     SendMdMessageFunctionCalling,
     ReadMdMessageFunctionCalling,

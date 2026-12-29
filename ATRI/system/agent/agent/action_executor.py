@@ -24,6 +24,9 @@ OUTBOX_FUNCTIONS = frozenset({"say", "md", "face"})
 #: 逐字发送的唯一入口；跳过 Chat 渲染。
 EXACT_FUNCTIONS = frozenset({"say_exact"})
 
+#: 明确跳过本轮发送的控制调用：出现即收口，不占副作用配额。
+SKIP_FUNCTIONS = frozenset({"skip"})
+
 
 def _as_bool(value: Any) -> bool:
     if isinstance(value, bool):
@@ -218,6 +221,13 @@ class ActionExecutor:
             assert item is not None
             prepared.append(item)
 
+        # ---- skip 是终局调用：只执行第一条，放弃同轮其余调用并直接收口 ----
+        skip_items = [item for item in prepared if item.name in SKIP_FUNCTIONS]
+        if skip_items:
+            prepared = [skip_items[0]]
+            feedback_by_index.clear()
+            keep_thinking = False
+
         # ---- 副作用配额：在分发前按模型输出顺序统一扣除 ----
         # ``returns_data=False`` 与显式声明 ``side_effect=True`` 的调用都计数；
         # 后者可能走数据 lane 回填结果，但同样会改状态，不能让单轮刷调用。
@@ -385,6 +395,9 @@ class ActionExecutor:
                 parallel_safe = True
         if not returns_data:
             side_effect = True
+        # skip 只表达「本轮不发送」，不改状态，也不该被副作用配额挡住。
+        if name in SKIP_FUNCTIONS:
+            side_effect = False
 
         return (
             _Prepared(

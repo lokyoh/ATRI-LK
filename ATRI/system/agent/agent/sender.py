@@ -39,6 +39,9 @@ class ChatSender:
 
     每次发送返回 :class:`SendResult`：只有 ``sent`` 才增加 ``sent_count``。
     平台返回失败时调用方不会再往历史里写一句「她说了」。
+
+    ``skipped`` / ``skip_reason`` 记录模型是否明确调用 ``skip`` 决定本轮不
+    发送——它与「没说话」不同：定时任务据此收口，不再把沉默当成投递失败重试。
     """
 
     #: 0 = OneBot（md 渲染成图片），1 = QQ（发 Markdown 卡片）
@@ -50,6 +53,9 @@ class ChatSender:
         self.channel = None
         #: 最近一次发送的结果；定时任务靠它区分「未发送」与「状态未知」。
         self.last_outcome: SendOutcome | None = None
+        #: 模型是否明确调用 skip 跳过本轮发送。
+        self.skipped = False
+        self.skip_reason = ""
 
     def _remember(self, result: SendResult) -> SendResult:
         """记录发送结果；只有确认送达才增加 ``sent_count``。"""

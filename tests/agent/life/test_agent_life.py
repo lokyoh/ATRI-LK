@@ -35,10 +35,9 @@ def _life(tmp_path):
 
 
 def _at(hour: int, minute: int = 0) -> datetime.datetime:
-    base = datetime.datetime.now().replace(
-        hour=hour, minute=minute, second=0, microsecond=0
-    )
-    return base
+    from ATRI.utils.datetime import now as atri_now
+
+    return atri_now().replace(hour=hour, minute=minute, second=0, microsecond=0)
 
 
 # ------------------------------------------------------------ 固定作息
@@ -181,7 +180,7 @@ def test_fill_splits_when_shift_is_too_far(tmp_path):
 def test_fill_skips_past_entries_and_trims_ongoing_entry(tmp_path):
     """过去的活动跳过，跨过当前时间的活动从现在开始计入。"""
     life = _life(tmp_path)
-    moment = datetime.datetime.now().replace(hour=9, minute=0, second=0, microsecond=0)
+    moment = _at(9)
     result = life.fill_schedule(
         [
             _entry("08:00", "08:30", place="家", activity="已经结束"),
@@ -206,7 +205,7 @@ def test_fill_skips_past_entries_and_trims_ongoing_entry(tmp_path):
 
 def test_fill_rejects_when_all_entries_are_past(tmp_path):
     life = _life(tmp_path)
-    moment = datetime.datetime.now().replace(hour=9, minute=0, second=0, microsecond=0)
+    moment = _at(9)
     result = life.fill_schedule(
         [_entry("08:00", "08:30", place="家", activity="已经结束")],
         date=get_now_date(moment),
@@ -221,7 +220,7 @@ def test_fill_rejects_when_all_entries_are_past(tmp_path):
 def test_fill_pushes_when_routine_is_running(tmp_path):
     """正在进行的骨架不动，填入往后推。"""
     life = _life(tmp_path)
-    moment = datetime.datetime.now().replace(hour=4, minute=0, second=0, microsecond=0)
+    moment = _at(4)
     result = life.fill_schedule(
         [_entry("04:00", "04:20", place="家", activity="活动")],
         date=get_now_date(moment),
@@ -898,8 +897,11 @@ def test_plan_fill_with_model(tmp_path, monkeypatch):
     from ATRI.system.agent.llm import llm_manager
 
     prompt_seen = []
-    current = datetime.datetime.now().replace(hour=8, minute=0, second=0, microsecond=0)
+    current = _at(8)
     monkeypatch.setattr("ATRI.system.agent.agent.functions.life.now", lambda: current)
+    monkeypatch.setattr(
+        "ATRI.system.agent.agent.life.model._now_local", lambda: current
+    )
     monkeypatch.setattr(
         "ATRI.system.agent.agent.life.schedule_store.now_minutes",
         lambda moment=None: 8 * 60,
@@ -987,7 +989,7 @@ def test_plan_fill_future_date(tmp_path, monkeypatch):
     from ATRI.system.agent.llm import llm_manager
 
     seen = []
-    current = datetime.datetime.now().replace(hour=8, minute=0, second=0, microsecond=0)
+    current = _at(8)
     monkeypatch.setattr("ATRI.system.agent.agent.functions.life.now", lambda: current)
     life = LifeSystem(tmp_path / "life")
     life.ensure()

@@ -115,6 +115,8 @@ def test_telemetry_attaches_current_trace_id(monkeypatch, tmp_path):
     from ATRI.system.agent.agent import telemetry as telemetry_mod
 
     monkeypatch.setattr(telemetry_mod, "_telemetry_dir", lambda: tmp_path)
+    # 采集默认关闭，且前面的用例可能已通过配置同步关掉单例；本用例只验证 trace_id 透传。
+    monkeypatch.setattr(telemetry_mod.telemetry, "enabled", True)
     recorder = trace.new("test")
     recorder.trace_id = "trace-123"
 

@@ -4,6 +4,7 @@ from pathlib import Path
 PLUGIN_DIRS = [
     Path(__file__).resolve().parent.parent / "ATRI",
     Path(__file__).resolve().parent.parent / "plugins",
+    Path(__file__).resolve().parent.parent / "scripts",
     Path(__file__).resolve().parent.parent / "ATRI-LK-plugin" / "plugins",
 ]
 

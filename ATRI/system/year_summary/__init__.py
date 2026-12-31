@@ -5,9 +5,7 @@ from nonebot.adapters import Bot, Event, Message
 from nonebot.params import CommandArg
 
 from ATRI.bot.statistics.adapter import get_group_id
-from ATRI.bot.utils import BotUtils
 from ATRI.dir import RES_DIR
-from ATRI.log import log
 from ATRI.message import ATRIMessage, img_msg
 from ATRI.permission import is_master
 from ATRI.service import Service
@@ -21,6 +19,8 @@ from .data_source import (
     format_scope_report,
     parse_target_date,
     personal_report_context,
+    resolve_group_name,
+    resolve_scope_display_names,
     resolve_window,
     scope_report_context,
 )
@@ -61,12 +61,9 @@ async def _report_message(event: Event, text: str, context: dict[str, Any]):
 
 async def _group_label(bot: Bot, group_id: str) -> str:
     """尽量取群名，取不到就退回群号。"""
-    try:
-        for group in await BotUtils.get_group_list(bot):
-            if str(group.group_id) == str(group_id):
-                return f"群「{group.group_name}」"
-    except Exception as e:
-        log.debug(f"获取群名称失败：{e}")
+    name = await resolve_group_name(group_id, bot=bot)
+    if name:
+        return f"群「{name}」"
     return f"群 {group_id}"
 
 
@@ -96,11 +93,14 @@ async def _(bot: Bot, event: Event, args: Message = CommandArg()):
     bot_id = bot.self_id
 
     if global_scope:
-        scope = await collect_scope_summary(
-            bot_id=bot_id,
-            window=window,
-            global_scope=True,
-            scope_label="全局",
+        scope = await resolve_scope_display_names(
+            await collect_scope_summary(
+                bot_id=bot_id,
+                window=window,
+                global_scope=True,
+                scope_label="全局",
+            ),
+            bot=bot,
         )
         await year_summary.send(
             await _report_message(
@@ -123,11 +123,15 @@ async def _(bot: Bot, event: Event, args: Message = CommandArg()):
         )
     elif group_id:
         label = await _group_label(bot, group_id)
-        scope = await collect_scope_summary(
-            bot_id=bot_id,
-            window=window,
+        scope = await resolve_scope_display_names(
+            await collect_scope_summary(
+                bot_id=bot_id,
+                window=window,
+                group_id=group_id,
+                scope_label=label,
+            ),
+            bot=bot,
             group_id=group_id,
-            scope_label=label,
         )
         await year_summary.send(
             await _report_message(

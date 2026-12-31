@@ -1,8 +1,9 @@
 import asyncio
+import inspect
 import re
 from collections import Counter
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from html import escape as _html_escape
 from typing import Any
@@ -43,8 +44,11 @@ _ARTIFACT_TAIL_RE = re.compile(
 )
 _EVENT_DESC_RE = re.compile(r"^\d+\s+poke\s+\d+\s+from\s+\d+$", re.IGNORECASE)
 _ARTIFACT_FRAGMENT_RE = re.compile(
-    r"(?:self_id|user_id|group_id|message_id|post_type|notice_type"
-    r"|faceIndex|faceText|faceType|packId)'?\s*:",
+    r"(?<![A-Za-z0-9_])(?:"
+    r"self_id|user_id|group_id|message_id|post_type|notice_type|message_type"
+    r"|sub_type|target_id|operator_id|sender_id|peer_id|root_id|parent_id"
+    r"|attachment[A-Za-z]*|face[A-Za-z]*|pack[A-Za-z]*"
+    r")['\"]?\s*[:=]",
     re.IGNORECASE,
 )
 
@@ -472,6 +476,140 @@ async def collect_personal_summary(
         hot_words=hot_text.words,
         hot_sentences=hot_text.sentences,
     )
+
+
+def _pick_name(payload: Any, *keys: str) -> str | None:
+    if payload is None:
+        return None
+    for key in keys:
+        value = (
+            payload.get(key)
+            if isinstance(payload, dict)
+            else getattr(payload, key, None)
+        )
+        if isinstance(value, str):
+            name = value.strip()
+            if name:
+                return name
+    return None
+
+
+def _lk_account_name(user_id: str) -> str | None:
+    try:
+        from ATRI.system.lkapi.bot import util as lk_util
+
+        return _pick_name({"name": lk_util.get_name(user_id)}, "name")
+    except Exception:
+        return None
+
+
+def _api_id(value: str) -> int | str:
+    return int(value) if str(value).isdigit() else str(value)
+
+
+async def _call_bot_api(bot: Any, name: str, **kwargs: Any) -> Any:
+    method = getattr(bot, name, None)
+    if not callable(method):
+        return None
+    try:
+        result = method(**kwargs)
+        if inspect.isawaitable(result):
+            result = await result
+        return result
+    except Exception:
+        return None
+
+
+async def resolve_user_display_name(
+    user_id: str | int,
+    *,
+    bot: Any = None,
+    group_id: str | int | None = None,
+) -> str:
+    """把用户 ID 换成可展示的昵称，优先使用 LK 账号名称。"""
+    raw_id = str(user_id)
+    lk_name = _lk_account_name(raw_id)
+    if lk_name:
+        return lk_name
+
+    if bot is not None:
+        if group_id:
+            member = await _call_bot_api(
+                bot,
+                "get_group_member_info",
+                group_id=_api_id(str(group_id)),
+                user_id=_api_id(raw_id),
+            )
+            name = _pick_name(member, "nickname", "card")
+            if name:
+                return name
+
+            member = await _call_bot_api(
+                bot,
+                "get_group_member",
+                group_openid=str(group_id),
+                member_openid=raw_id,
+            )
+            name = _pick_name(member, "nickname", "username")
+            if name:
+                return name
+
+        info = await _call_bot_api(bot, "get_stranger_info", user_id=_api_id(raw_id))
+        name = _pick_name(info, "nickname", "card")
+        if name:
+            return name
+
+    return raw_id
+
+
+async def resolve_group_name(group_id: str | int, *, bot: Any = None) -> str | None:
+    """查询群名称，查不到时返回 ``None``。"""
+    raw_id = str(group_id)
+    if bot is None:
+        return None
+
+    info = await _call_bot_api(bot, "get_group_info", group_id=_api_id(raw_id))
+    name = _pick_name(info, "group_name", "name")
+    if name:
+        return name
+
+    groups = await _call_bot_api(bot, "get_group_list")
+    if not isinstance(groups, Iterable) or isinstance(groups, str | bytes | dict):
+        return None
+    for group in groups:
+        group_value = (
+            group.get("group_id")
+            if isinstance(group, dict)
+            else getattr(group, "group_id", None)
+        )
+        if str(group_value) == raw_id:
+            return _pick_name(group, "group_name", "name")
+    return None
+
+
+async def resolve_scope_display_names(
+    report: ScopeReport,
+    *,
+    bot: Any = None,
+    group_id: str | int | None = None,
+) -> ScopeReport:
+    """把榜单里的用户 ID、群号替换成昵称/群名。"""
+    if not report.top_users and not report.top_groups:
+        return report
+
+    async def _user_entry(entry: TopEntry) -> TopEntry:
+        name = await resolve_user_display_name(entry.name, bot=bot, group_id=group_id)
+        return replace(entry, name=name)
+
+    async def _group_entry(entry: TopEntry) -> TopEntry:
+        name = await resolve_group_name(entry.name, bot=bot) or f"群 {entry.name}"
+        return replace(entry, name=name)
+
+    top_users, top_groups = await asyncio.gather(
+        asyncio.gather(*(_user_entry(entry) for entry in report.top_users)),
+        asyncio.gather(*(_group_entry(entry) for entry in report.top_groups)),
+    )
+    return replace(report, top_users=list(top_users), top_groups=list(top_groups))
 
 
 def _md_inline(text: str) -> str:

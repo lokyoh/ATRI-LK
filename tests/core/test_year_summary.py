@@ -399,6 +399,29 @@ def test_analyze_hot_texts_ignores_event_artifacts():
     assert sentences == {"早上好": 2}
 
 
+def test_analyze_hot_texts_ignores_attachment_artifacts():
+    from ATRI.system.year_summary.data_source import analyze_hot_texts
+
+    report = analyze_hot_texts(
+        [
+            "attachmentIndex=0",
+            "attachmentIndex=0",
+            'attachmentType="image/png',
+            'attachmentType="image/png',
+            "attachmentIndex: 0",
+            "attachmentIndex: 0",
+            "早上好",
+            "早上好",
+        ]
+    )
+
+    words = {entry.name: entry.count for entry in report.words}
+    sentences = {entry.name: entry.count for entry in report.sentences}
+
+    assert set(words) == {"早上好"}
+    assert sentences == {"早上好": 2}
+
+
 def test_analyze_hot_texts_ignores_slash_commands():
     from ATRI.system.year_summary.data_source import analyze_hot_texts
 
@@ -781,6 +804,141 @@ def test_personal_report_context_escapes_html():
     stats = {stat["label"]: stat for stat in context["stats"]}
     assert stats["发言日期"]["value"] == "2025-01-05"
     assert "首次发言" not in stats
+
+
+# ------------------------------------------------------------ 昵称解析
+
+
+async def test_resolve_user_display_name_prefers_lk_account(monkeypatch):
+    from ATRI.system.lkapi.bot import util as lk_util
+    from ATRI.system.year_summary.data_source import resolve_user_display_name
+
+    monkeypatch.setattr(lk_util, "get_name", lambda _uid: "LK账号昵称")
+
+    class FakeBot:
+        async def get_stranger_info(self, **kwargs):
+            raise AssertionError("明明有 LK 账号，不应该再去查 QQ 昵称")
+
+    assert await resolve_user_display_name("123456", bot=FakeBot()) == "LK账号昵称"
+
+
+async def test_resolve_user_display_name_falls_back_to_qq_nickname(monkeypatch):
+    from ATRI.system.lkapi.bot import util as lk_util
+    from ATRI.system.year_summary.data_source import resolve_user_display_name
+
+    monkeypatch.setattr(lk_util, "get_name", lambda _uid: None)
+
+    class FakeBot:
+        async def get_stranger_info(self, user_id):
+            assert user_id == 123456
+            return {"nickname": "QQ昵称"}
+
+    assert await resolve_user_display_name("123456", bot=FakeBot()) == "QQ昵称"
+
+
+async def test_resolve_user_display_name_uses_group_member_nickname(monkeypatch):
+    from ATRI.system.lkapi.bot import util as lk_util
+    from ATRI.system.year_summary.data_source import resolve_user_display_name
+
+    monkeypatch.setattr(lk_util, "get_name", lambda _uid: None)
+
+    class FakeBot:
+        async def get_group_member_info(self, group_id, user_id):
+            assert (group_id, user_id) == (999, 123456)
+            return {"nickname": "群昵称", "card": "群名片"}
+
+        async def get_stranger_info(self, **kwargs):
+            raise AssertionError("群成员信息已经足够，不应该再查陌生人信息")
+
+    assert (
+        await resolve_user_display_name("123456", bot=FakeBot(), group_id="999")
+        == "群昵称"
+    )
+
+
+async def test_resolve_user_display_name_falls_back_to_raw_id(monkeypatch):
+    from ATRI.system.lkapi.bot import util as lk_util
+    from ATRI.system.year_summary.data_source import resolve_user_display_name
+
+    monkeypatch.setattr(lk_util, "get_name", lambda _uid: None)
+
+    class FakeBot:
+        async def get_stranger_info(self, **kwargs):
+            raise RuntimeError("接口失败")
+
+    assert await resolve_user_display_name("123456", bot=FakeBot()) == "123456"
+
+
+async def test_resolve_group_name_supports_group_info_and_group_list():
+    from ATRI.system.year_summary.data_source import resolve_group_name
+
+    class InfoBot:
+        async def get_group_info(self, group_id):
+            assert group_id == 111
+            return {"group_name": "测试群"}
+
+        async def get_group_list(self):
+            raise AssertionError("已经取到群名，不需要遍历群列表")
+
+    class ListBot:
+        async def get_group_info(self, **kwargs):
+            raise RuntimeError("接口失败")
+
+        async def get_group_list(self):
+            return [{"group_id": 222, "group_name": "列表群"}]
+
+    assert await resolve_group_name("111", bot=InfoBot()) == "测试群"
+    assert await resolve_group_name("222", bot=ListBot()) == "列表群"
+    assert await resolve_group_name("333", bot=ListBot()) is None
+    assert await resolve_group_name("111") is None
+
+
+async def test_resolve_scope_display_names_replaces_user_and_group_ids(monkeypatch):
+    from ATRI.system.lkapi.bot import util as lk_util
+    from ATRI.system.year_summary.data_source import (
+        ScopeReport,
+        TopEntry,
+        resolve_scope_display_names,
+        resolve_window,
+    )
+
+    lk_names = {"u1": "阿一"}
+    monkeypatch.setattr(lk_util, "get_name", lambda uid: lk_names.get(uid))
+
+    class FakeBot:
+        async def get_group_member_info(self, group_id, user_id):
+            assert (group_id, user_id) == (999, 123456)
+            return {"nickname": "群友二", "card": ""}
+
+        async def get_group_info(self, group_id):
+            assert group_id == 888
+            return {"group_name": "测试群"}
+
+    report = ScopeReport(
+        window=resolve_window(date(2025, 12, 31)),
+        scope_kind="global",
+        scope_label="全局",
+        message_total=9,
+        user_total=2,
+        group_total=1,
+        service_total=0,
+        active_days=2,
+        top_users=[TopEntry("u1", 3), TopEntry("123456", 2)],
+        top_groups=[TopEntry("888", 5)],
+    )
+    resolved = await resolve_scope_display_names(report, bot=FakeBot(), group_id="999")
+
+    assert [(entry.name, entry.count) for entry in resolved.top_users] == [
+        ("阿一", 3),
+        ("群友二", 2),
+    ]
+    assert [(entry.name, entry.count) for entry in resolved.top_groups] == [
+        ("测试群", 5)
+    ]
+    assert [(entry.name, entry.count) for entry in report.top_users] == [
+        ("u1", 3),
+        ("123456", 2),
+    ]
 
 
 # ------------------------------------------------------------ 服务注册

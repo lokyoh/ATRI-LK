@@ -702,6 +702,39 @@ def test_outfit_two_periods_and_switch(tmp_path):
     assert outfit.current_text(3) == "米色居家服"
 
 
+def test_outfit_before_wake_uses_previous_night(tmp_path):
+    today = get_now_date()
+    yesterday = (
+        datetime.datetime.strptime(today, "%Y-%m-%d") - datetime.timedelta(days=1)
+    ).strftime("%Y-%m-%d")
+    life = _life(tmp_path)
+    life.set_outfit("day", "昨天的外套", date=yesterday)
+    life.set_outfit("night", "昨晚的棉睡衣", date=yesterday)
+    life.set_outfit("day", "今天的外套", date=today)
+    life.set_outfit("night", "今晚的睡衣", date=today)
+
+    assert life.outfits.current_text(date=today, hour=3) == "昨晚的棉睡衣"
+    assert "现在穿：昨晚的棉睡衣" in life.outfits.prompt_text(date=today, hour=3)
+    assert "现在穿：昨晚的棉睡衣" in life.outfits.describe(date=today, hour=3)
+    assert life.outfits.current_text(date=today, hour=6) == "今天的外套"
+    assert life.outfits.current_text(date=today, hour=21) == "今晚的睡衣"
+
+
+def test_outfit_before_wake_without_today_plan(tmp_path):
+    today = get_now_date()
+    yesterday = (
+        datetime.datetime.strptime(today, "%Y-%m-%d") - datetime.timedelta(days=1)
+    ).strftime("%Y-%m-%d")
+    life = _life(tmp_path)
+    life.set_outfit("night", "昨晚的棉睡衣", date=yesterday)
+
+    prompt = life.outfits.prompt_text(date=today, hour=3)
+    assert "今天还没决定穿什么" in prompt
+    assert "现在穿：昨晚的棉睡衣" in prompt
+    assert life.outfits.current_text(date=today, hour=3) == "昨晚的棉睡衣"
+    assert life.outfits.current_text(date=today, hour=6) == "今天还没决定穿什么"
+
+
 def test_outfit_missing_degrades(tmp_path):
     life = _life(tmp_path)
     assert life.outfits.prompt_text() == "今天还没决定穿什么"

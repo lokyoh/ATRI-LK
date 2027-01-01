@@ -1,11 +1,12 @@
 from __future__ import annotations
 
+import datetime
 from pathlib import Path
 
 from ATRI.log import log
 
 from ...llm import llm_manager
-from .model import OutfitPlan, get_now_date
+from .model import WAKE_HOUR, OutfitPlan, get_now_date
 from .store import read_json, write_json
 
 MAX_OUTFIT_CHARS = 120
@@ -44,20 +45,50 @@ class OutfitStore:
         self.save(plan)
         return plan
 
+    def _current_text(
+        self,
+        date: str,
+        hour: int,
+        night_hour: int,
+        plan: OutfitPlan | None = None,
+    ) -> str:
+        """起床前仍在睡觉，沿用前一天晚上那套，而不是当天还没穿上的。"""
+        if hour < WAKE_HOUR:
+            previous = self.load(_previous_date(date))
+            if previous.night:
+                return previous.night
+        plan = plan or self.load(date)
+        return plan.current_text(hour, night_hour)
+
+    def current_text(
+        self,
+        date: str | None = None,
+        hour: int | None = None,
+        night_hour: int | None = None,
+    ) -> str:
+        date = date or get_now_date()
+        hour = _now_hour() if hour is None else hour
+        if night_hour is None:
+            night_hour = _configured_night_hour()
+        return self._current_text(date, hour, night_hour)
+
     def describe(
         self,
         date: str | None = None,
         hour: int | None = None,
         night_hour: int | None = None,
     ) -> str:
+        date = date or get_now_date()
         plan = self.load(date)
         hour = _now_hour() if hour is None else hour
-        if not plan.day and not plan.night:
-            return "今天还没决定穿什么"
         night_hour = _configured_night_hour() if night_hour is None else night_hour
+        current = self._current_text(date, hour, night_hour, plan)
+        if not plan.day and not plan.night:
+            if current == "今天还没决定穿什么":
+                return current
+            return f"今天还没决定穿什么\n现在穿：{current}"
         day = plan.day or "（白天穿搭未记录）"
         night = plan.night or "（晚上穿搭未记录）"
-        current = plan.current_text(hour, night_hour)
         lines = [f"白天：{day}", f"晚上：{night}", f"现在穿：{current}"]
         return "\n".join(lines)
 
@@ -67,12 +98,16 @@ class OutfitStore:
         hour: int | None = None,
         night_hour: int | None = None,
     ) -> str:
+        date = date or get_now_date()
         plan = self.load(date)
-        if not plan.day and not plan.night:
-            return "今天还没决定穿什么"
+        hour = _now_hour() if hour is None else hour
         if night_hour is None:
             night_hour = _configured_night_hour()
-        current = plan.current_text(_now_hour() if hour is None else hour, night_hour)
+        current = self._current_text(date, hour, night_hour, plan)
+        if not plan.day and not plan.night:
+            if current == "今天还没决定穿什么":
+                return current
+            return f"今天还没决定穿什么\n现在穿：{current}"
         return (
             f"白天：{plan.day or '（未记录）'}\n"
             f"晚上：{plan.night or '（未记录）'}\n"
@@ -92,7 +127,6 @@ class OutfitStore:
         date = date or get_now_date()
         if not llm_manager.has_slot("outfit"):
             return False, "未配置着装模型，保留现有穿搭"
-        import datetime
 
         from ...agent.role import ATRI
         from .model import _now_local
@@ -126,6 +160,11 @@ class OutfitStore:
         plan = OutfitPlan(date=date, day=day, night=night, updated_at=_now_ts())
         self.save(plan)
         return True, f"穿搭已更新：\n白天：{day}\n晚上：{night}"
+
+
+def _previous_date(date: str) -> str:
+    anchor = datetime.datetime.strptime(date, "%Y-%m-%d")
+    return (anchor - datetime.timedelta(days=1)).strftime("%Y-%m-%d")
 
 
 def _extract_json(text: str) -> dict:

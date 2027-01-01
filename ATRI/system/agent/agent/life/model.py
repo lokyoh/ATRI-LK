@@ -14,6 +14,9 @@ DAY_END_MIN = 24 * 60
 #: 跨零点条目允许的结束上限（次日 06:00）；它们的结束分钟按 +24h 累加
 DAY_LAST_END_MIN = 30 * 60
 
+#: 起床钟点；在此之前仍沿用前一天的晚间穿搭
+WAKE_HOUR = 6
+
 #: 固定作息允许的最大条数
 MAX_ROUTINE_SLOTS = 32
 
@@ -365,6 +368,6 @@ class OutfitPlan:
 
     def current_text(self, hour: int, night_hour: int = 20) -> str:
         """20:00 以后与凌晨睡眠时段穿晚上那套。"""
-        night = hour >= night_hour or hour < 6
+        night = hour >= night_hour or hour < WAKE_HOUR
         text = self.night if night else self.day
         return text or "今天还没决定穿什么"

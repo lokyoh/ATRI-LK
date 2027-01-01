@@ -54,6 +54,26 @@ async def test_get_life_snapshot(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_get_life_outfit_before_wake_uses_previous_night(tmp_path, monkeypatch):
+    import datetime
+
+    from ATRI.system.agent.agent.life.model import get_now_date
+    from ATRI.system.webapi.api.tabs.agent import schedule as api
+
+    life = _life(tmp_path, monkeypatch)
+    today = get_now_date()
+    yesterday = (
+        datetime.datetime.strptime(today, "%Y-%m-%d") - datetime.timedelta(days=1)
+    ).strftime("%Y-%m-%d")
+    life.set_outfit("night", "昨晚的棉睡衣", date=yesterday)
+    monkeypatch.setattr(api, "_now_hour", lambda: 3)
+
+    result = await _endpoint("/agent/get_life")(date=today)
+    assert result.suc is True
+    assert result.data.outfit.current == "昨晚的棉睡衣"
+
+
+@pytest.mark.asyncio
 async def test_set_outfit_endpoint(tmp_path, monkeypatch):
     from ATRI.system.webapi.api.tabs.agent.schedule import SetOutfitModel
 

@@ -224,7 +224,9 @@ def _snapshot(date: str) -> LifeSnapshot:
             date=outfit.date,
             day=outfit.day,
             night=outfit.night,
-            current=outfit.current_text(_now_hour(), night_hour=_night_hour()),
+            current=life.outfits.current_text(
+                date, _now_hour(), night_hour=_night_hour()
+            ),
         ),
         home=_home_info(life, home.read()),
     )
@@ -267,7 +269,9 @@ async def _(payload: SetOutfitModel) -> Result[OutfitInfo]:
                 date=plan.date,
                 day=plan.day,
                 night=plan.night,
-                current=plan.current_text(_now_hour()),
+                current=life.outfits.current_text(
+                    plan.date, _now_hour(), night_hour=_night_hour()
+                ),
             ),
             "设置成功!",
         )

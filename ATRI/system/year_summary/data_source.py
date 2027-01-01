@@ -27,12 +27,15 @@ _WORD_RE = re.compile(r"^[\u4e00-\u9fffA-Za-z][\u4e00-\u9fffA-Za-z0-9]*$")
 _TEXT_RE = re.compile(r"[\u4e00-\u9fffA-Za-z0-9]")
 _SPACE_RE = re.compile(r"\s+")
 _SENTENCE_SPLIT_RE = re.compile(r"[。！？!?；;，,、：:\n\r]+")
-_URL_RE = re.compile(r"https?://|www\.", re.IGNORECASE)
+_URL_RE = re.compile(r"https?://|www\.|mqqapi://", re.IGNORECASE)
 _COMMAND_PREFIXES = ("/", "／", "!", "！", "#", "$", "＄")
 _LE_BLOCK_RE = re.compile(r"<le>.*?(?:</le>|$)", re.IGNORECASE | re.DOTALL)
 _LE_TAG_RE = re.compile(r"</?le>", re.IGNORECASE)
-_MARKDOWN_CARD_RE = re.compile(r"<le>\s*\[markdown:", re.IGNORECASE)
+_MARKDOWN_CARD_RE = re.compile(r"<le>\s*\[markdown:|\[\]\(%7B|mqqapi://", re.IGNORECASE)
 _MD_LINK_RE = re.compile(r"\[[^\]]*]\((?:mqqapi|https?)://[^)]*\)", re.IGNORECASE)
+_MD_LINK_TAIL_RE = re.compile(
+    r"\[[^\]]*]\((?:mqqapi|https?)://.*$", re.IGNORECASE | re.DOTALL
+)
 _ESCAPE_RE = re.compile(r"\\(?:[nrt]|u[0-9a-fA-F]{4})")
 _ARTIFACT_TAG_RE = re.compile(
     r"\[(?:at|image|reply|markdown|file|json|record|video|face):[^\]]*]",
@@ -48,6 +51,7 @@ _ARTIFACT_FRAGMENT_RE = re.compile(
     r"self_id|user_id|group_id|message_id|post_type|notice_type|message_type"
     r"|sub_type|target_id|operator_id|sender_id|peer_id|root_id|parent_id"
     r"|attachment[A-Za-z]*|face[A-Za-z]*|pack[A-Za-z]*"
+    r"|buttons|visited_label|label|id"
     r")['\"]?\s*[:=]",
     re.IGNORECASE,
 )
@@ -256,6 +260,7 @@ def _clean_text(text: str) -> str:
     text = _ARTIFACT_TAG_RE.sub(" ", text)
     text = _ARTIFACT_TAIL_RE.sub(" ", text)
     text = _MD_LINK_RE.sub(" ", text)
+    text = _MD_LINK_TAIL_RE.sub(" ", text)
     text = _ESCAPE_RE.sub(" ", text)
     return _SPACE_RE.sub(" ", text).strip()
 

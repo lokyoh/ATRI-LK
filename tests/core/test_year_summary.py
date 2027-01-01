@@ -422,6 +422,64 @@ def test_analyze_hot_texts_ignores_attachment_artifacts():
     assert sentences == {"早上好": 2}
 
 
+def test_analyze_hot_texts_ignores_markdown_cards_and_buttons():
+    from ATRI.system.year_summary.data_source import analyze_hot_texts
+
+    card = (
+        "[](%7B%22version%22%3A2%7D)\n[@小明](mqqapi://markdown/mention?at_type=1)\n"
+        "# 签到成功\n- 经验: 1 / 10"
+    )
+    button_card = (
+        "## 战斗\n[普攻](mqqapi://aio/inlinecmd?command=%2F%E5%AE%A0)\n轮到你了："
+    )
+    le_card = "<le>[markdown:content=[](%7B%22version%22%3A2%7D)]</le>今日运势为：大吉"
+    report = analyze_hot_texts(
+        [
+            card,
+            card,
+            button_card,
+            button_card,
+            le_card,
+            le_card,
+            "早上好",
+            "早上好",
+        ]
+    )
+
+    words = {entry.name: entry.count for entry in report.words}
+    sentences = {entry.name: entry.count for entry in report.sentences}
+
+    assert set(words) == {"早上好"}
+    assert sentences == {"早上好": 2}
+
+
+def test_analyze_hot_texts_ignores_button_payload_fragments():
+    from ATRI.system.year_summary.data_source import analyze_hot_texts
+
+    fragment = (
+        "buttons': [{'id': 'btn_fortune', 'label': '今日运势', "
+        "'visited_label': '', 'action': 'cmd'}]"
+    )
+    report = analyze_hot_texts([fragment, fragment, "早上好", "早上好"])
+
+    words = {entry.name: entry.count for entry in report.words}
+    sentences = {entry.name: entry.count for entry in report.sentences}
+
+    assert set(words) == {"早上好"}
+    assert sentences == {"早上好": 2}
+
+
+def test_clean_text_drops_truncated_markdown_links():
+    from ATRI.system.year_summary.data_source import _clean_text
+
+    cleaned = _clean_text(
+        "正常内容 [祝福（魔6）](mqqapi://aio/inlinecmd?command=%2F%E5%AE%A0"
+    )
+
+    assert cleaned == "正常内容"
+    assert _clean_text("前缀 [链接](https://example.com/abc") == "前缀"
+
+
 def test_analyze_hot_texts_ignores_slash_commands():
     from ATRI.system.year_summary.data_source import analyze_hot_texts
 

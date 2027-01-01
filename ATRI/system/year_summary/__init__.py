@@ -28,7 +28,7 @@ from .data_source import (
 plugin = Service(
     "年终总结",
     "回顾从年初到目标日期的统计数据",
-    "0.1.0",
+    "0.2.0",
     Service.ServiceType.SYSTEM,
 )
 

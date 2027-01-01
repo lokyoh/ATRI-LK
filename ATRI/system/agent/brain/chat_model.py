@@ -31,6 +31,7 @@ class ChatContext:
     personality: str = ""
     state: str = ""
     relation: str = ""
+    user_identity: str = ""
     history: list[str] = field(default_factory=list)
     chat_id: str = ""
     user_id: str = ""
@@ -113,8 +114,11 @@ class ChatModel:
     @classmethod
     def _context_prompt(cls, ctx: ChatContext) -> str:
         history = "\n".join(ctx.history[-HISTORY_LIMIT:]) or "（无）"
+        identity = ctx.user_identity.strip()
+        identity_block = f"# 对方身份\n{identity}\n" if identity else ""
         return (
             f"# 你此刻的状态\n{ctx.state or '平静'}\n"
+            f"{identity_block}"
             f"# 你和对方的关系\n{ctx.relation or '普通群友'}\n"
             f"# 最近的对话\n{history}\n"
         )
@@ -229,6 +233,7 @@ def build_context(
     personality: str = "",
     state: str = "",
     relation: str = "",
+    user_identity: str = "",
     history: list[str] | None = None,
     chat_id: str = "",
     user_id: str = "",
@@ -240,6 +245,7 @@ def build_context(
         personality=personality,
         state=state,
         relation=relation,
+        user_identity=str(user_identity or "").strip(),
         history=items[-HISTORY_LIMIT:],
         chat_id=str(chat_id),
         user_id=str(user_id),

@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import time
 
 from ATRI.exceptions import str_traceback
@@ -172,6 +173,29 @@ async def _prefetch_memory(chat_id: str, user_id: str, message: str) -> str:
     return f"\n{rendered}\n" if rendered else ""
 
 
+def _identity_sentence(user_name: str, *, is_master: bool) -> str:
+    """对方身份说明：称呼 + 主人/普通用户定位。"""
+    if is_master:
+        return f"{user_name}是你的主人，主人就是亚托莉的一切，主人的一切要求都要满足。"
+    return f"{user_name}只是普通用户，请以普通的群友对待，问题需要谨慎地回复。"
+
+
+async def _describe_identity(bot, chat_id, user_id) -> str:
+    """Chat 表达模型用的对方身份说明（只要称呼与身份，不带记忆/画像）。"""
+    if not user_id or str(user_id).startswith("__"):
+        return ""
+    try:
+        user_name = await get_name(bot, user_id, chat_id)
+    except Exception:
+        return ""
+    if not user_name:
+        return ""
+    is_master = False
+    with contextlib.suppress(Exception):
+        is_master = get_user_group(user_id) == "主人"
+    return _identity_sentence(user_name, is_master=is_master)
+
+
 async def _describe_addressee(bot, chat_id, user_id, user_info) -> str:
     """渲染「这次是对谁说话」——身份、关系、关于他的记忆。
 
@@ -193,16 +217,10 @@ async def _describe_addressee(bot, chat_id, user_id, user_info) -> str:
         return ""
 
     text = f"#{user_name}信息:\n"
-    import contextlib
-
     is_master = False
     with contextlib.suppress(Exception):
         is_master = get_user_group(user_id) == "主人"
-    text += (
-        f"{user_name}是你的主人,主人就是亚托莉的一切,主人的一切要求都要满足\n"
-        if is_master
-        else f"{user_name}只是普通用户，请以普通的群友对待，问题需要谨慎地回复\n"
-    )
+    text += _identity_sentence(user_name, is_master=is_master) + "\n"
     text += f"你和{user_name}的关系：{describe_relation(user_info)}\n"
 
     if user_info.memory:
@@ -556,6 +574,9 @@ class ThinkingModel:
             personality=ATRI.personality,
             state=get_state_prompt().strip(),
             relation=describe_relation(user_info),
+            user_identity=await _describe_identity(
+                args.bot, args.chat_id, args.user_id
+            ),
             history=await get_history_messages(
                 args.bot, history_list, fallback_history
             ),

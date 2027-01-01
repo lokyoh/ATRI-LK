@@ -276,6 +276,52 @@ def test_chat_model_face_rejects_unknown_id(monkeypatch):
     assert rendered.degraded is True
 
 
+def test_chat_model_prompt_includes_user_identity():
+    from ATRI.system.agent.brain.chat_model import (
+        ChatContext,
+        ChatModel,
+        ChatRenderRequest,
+        build_context,
+    )
+
+    ctx = build_context(
+        relation="还不太熟",
+        user_identity="小明是你的主人，主人就是亚托莉的一切，主人的一切要求都要满足。",
+    )
+    prompt = ChatModel._build_prompt(
+        ChatRenderRequest(kind="text", intent="关心一下"), ctx
+    )
+    assert "# 对方身份" in prompt
+    assert "小明是你的主人" in prompt
+    assert prompt.index("# 对方身份") < prompt.index("# 你和对方的关系")
+
+    plain = ChatModel._build_prompt(
+        ChatRenderRequest(kind="text", intent="关心一下"), ChatContext()
+    )
+    assert "# 对方身份" not in plain
+
+
+def test_describe_identity_master_and_user(monkeypatch):
+    from ATRI.system.agent.brain import thinking
+
+    async def fake_get_name(bot, user_id, chat_id):
+        return "小明"
+
+    monkeypatch.setattr(thinking, "get_name", fake_get_name)
+
+    monkeypatch.setattr(thinking, "get_user_group", lambda user_id: "主人")
+    master = asyncio.run(thinking._describe_identity(None, "100", "200"))
+    assert "小明是你的主人" in master
+    assert "主人的一切要求都要满足" in master
+
+    monkeypatch.setattr(thinking, "get_user_group", lambda user_id: "用户")
+    user = asyncio.run(thinking._describe_identity(None, "100", "200"))
+    assert "小明只是普通用户" in user
+    assert "普通的群友" in user
+
+    assert asyncio.run(thinking._describe_identity(None, "100", "__initiative__")) == ""
+
+
 def test_chat_model_degrades_without_model(monkeypatch):
     from ATRI.system.agent.brain import chat_model
     from ATRI.system.agent.brain.chat_model import (

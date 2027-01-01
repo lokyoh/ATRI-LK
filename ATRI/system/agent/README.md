@@ -255,6 +255,7 @@ thinking 产出 say(intent) / md(intent) / face(intent) / say_exact(text)
 - 模型决定本轮不发送时调用 `skip(reason=...)`：只结束思考、不触发 forgot-send；定时任务把 `SendOutcome.SKIPPED` 当成明确跳过而非未送达，不再重试。
 - `say` / `md` / `face` 必须经 `chat` 使用点的模型渲染；唯一跳过渲染的是 `say_exact`（代码、命令、引用原文）。
 - `chat` 使用点没有可用模型时：`say` / `md` 用清洗后的 intent 兜底，`face` 丢弃；不借用别的能力。
+- `chat` 渲染上下文包含角色、状态、对方身份（昵称 + 主人/普通用户）、关系与最近对话；对方身份与 thinking 看到的一致，主动开口等占位用户不渲染身份段。
 - `chat_parallel_render` 打开后 worker 会一次取多条排队任务**并发渲染**，发送仍严格按序；默认关闭。
 - 发送顺序与 thinking 调用顺序一致；`drain()` 后 `sent_count`、历史与主动发言记账落定。
 - 语音回复由模型逐条决定（`say` / `md` 的 `voice` 参数，默认 false），文字先发、语音后台合成；总闸「允许语音回复」关闭后不生效，清洗后超过 `tts_max_chars` 也只发文字。通道通过 `ChatSender.can_send_record()` 与 `record_message()` 声明并封装语音：OneBot 用 `[CQ:record]`，QQ 官方群聊/C2C 用 `file_audio`（适配器会先上传再以 `msg_type=7` 发送，频道与私信没有音频接口因此不发）。
@@ -397,7 +398,7 @@ class AgentConfig(PluginConfig):
 - `chat_parallel_render` / `max_parallel_render`：并行渲染开关与上限（默认关闭 / 2）
 - `skill_prompt_budget`：技能目录 + 内嵌正文总预算（默认 10000 字）
 - `tts_enabled` / `tts_max_chars`：允许语音回复（默认开，只是总闸）+ 语音字数上限（默认 60，0 = 不限）
-- `outfit_night_hour`：晚间穿搭切换点（默认 20:00）；早间计划不在这里，在 `proactive_start` 的每个群里用 `morning_plan` / `morning_hour` 单独配
+- `outfit_night_hour`：晚间穿搭切换点（默认 20:00）；起床（06:00）前沿用前一天的晚间穿搭。早间计划不在这里，在 `proactive_start` 的每个群里用 `morning_plan` / `morning_hour` 单独配
 - `search.enable` / `search.api_key`：联网搜索开关与密钥；`search.provider` 是预留字段，代码目前固定走 Tavily，改它不生效
 
 ## 5. 快速开始

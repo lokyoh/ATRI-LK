@@ -122,6 +122,68 @@ def test_long_text_is_truncated(llm_log):
     assert "已截断" in text
 
 
+def test_multi_round_messages_log_only_new_content_in_order(llm_log):
+    module, root = llm_log
+    from ATRI.system.agent.llm.contents import (
+        LLMContents,
+        LLMMessage,
+        LLMMessages,
+    )
+
+    model = SimpleNamespace(name="test/model", model="test-model-id")
+    messages = LLMMessages()
+    messages.add_message(LLMMessage("user", LLMContents().text("第一轮：初始对话")))
+    module.log_llm_call(
+        model=model,
+        model_type="chat",
+        content=messages,
+        event="第1轮",
+        duration=0.1,
+        response="第一轮：输出",
+    )
+    messages.add_message(LLMMessage("assistant", LLMContents().text("第一轮：输出")))
+    messages.add_message(LLMMessage("user", LLMContents().text("第二轮：新增反馈")))
+    module.log_llm_call(
+        model=model,
+        model_type="chat",
+        content=messages,
+        event="第2轮",
+        duration=0.1,
+        response="第二轮：输出",
+    )
+    messages.add_message(LLMMessage("assistant", LLMContents().text("第二轮：输出")))
+    messages.add_message(LLMMessage("user", LLMContents().text("第三轮：新增反馈")))
+    module.log_llm_call(
+        model=model,
+        model_type="chat",
+        content=messages,
+        event="第3轮",
+        duration=0.1,
+        response="第三轮：输出",
+    )
+    module.flush_llm_log()
+
+    text = _read_log(root)
+    assert text.count("第一轮：初始对话") == 1
+    assert text.count("第一轮：输出") == 1
+    assert text.count("第二轮：新增反馈") == 1
+    assert text.count("第二轮：输出") == 1
+    assert text.count("第三轮：新增反馈") == 1
+    assert text.count("第三轮：输出") == 1
+    assert "[片段" not in text
+    assert "[重复" not in text
+    order = [
+        "第一轮：初始对话",
+        "第一轮：输出",
+        "第二轮：新增反馈",
+        "第二轮：输出",
+        "第三轮：新增反馈",
+        "第三轮：输出",
+    ]
+    positions = [text.index(item) for item in order]
+    assert positions == sorted(positions)
+
+
 def test_repeated_long_blocks_are_referenced_and_resolvable(llm_log):
     """第一次原样写；第二次写盘并标注；第三次只剩引用。"""
     module, _ = llm_log

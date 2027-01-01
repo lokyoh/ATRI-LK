@@ -305,7 +305,7 @@ def test_thinking_messages_use_context_budget():
     assert model.messages.budget_tokens == int(config.get("context_budget_tokens"))
 
 
-def test_llm_messages_truncates_single_oversized_message_to_budget():
+def test_llm_messages_keeps_latest_message_uncompressed():
     from ATRI.system.agent.llm.contents import (
         TRUNCATED_MARK,
         LLMContents,
@@ -314,11 +314,37 @@ def test_llm_messages_truncates_single_oversized_message_to_budget():
     )
 
     messages = LLMMessages(budget_tokens=120)
-    messages.add_message(LLMMessage("user", LLMContents().text("提示")))
-    messages.add_message(LLMMessage("user", LLMContents().text("超长内容" * 500)))
+    first = LLMMessage("user", LLMContents().text("提示"))
+    latest = LLMMessage("user", LLMContents().text("超长内容" * 500))
+    messages.add_message(first)
+    messages.add_message(latest)
 
     assert len(messages.messages) == 2
+    assert messages.messages[0] is first
+    assert messages.messages[-1] is latest
     text = messages.messages[-1].content.contents[0].content
-    assert TRUNCATED_MARK in text
-    total = sum(msg.token_estimate() for msg in messages.messages)
-    assert total <= 120
+    assert TRUNCATED_MARK not in text
+    assert text == "超长内容" * 500
+
+
+def test_llm_messages_keeps_latest_function_feedback_when_budget_is_full():
+    from ATRI.system.agent.llm.contents import (
+        TRUNCATED_MARK,
+        LLMContents,
+        LLMMessage,
+        LLMMessages,
+    )
+
+    messages = LLMMessages(budget_tokens=100)
+    first = LLMMessage("user", LLMContents().text("系统提示词" * 100))
+    feedback = LLMMessage(
+        "user",
+        LLMContents().text("调用lookup成功,返回:这是一条后续功能调用的完整结果" * 50),
+    )
+    messages.add_message(first)
+    messages.add_message(feedback)
+
+    assert messages.messages == [first, feedback]
+    text = messages.messages[-1].content.contents[0].content
+    assert TRUNCATED_MARK not in text
+    assert "这是一条后续功能调用的完整结果" in text

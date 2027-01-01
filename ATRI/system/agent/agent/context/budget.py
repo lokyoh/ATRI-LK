@@ -12,7 +12,7 @@ from ...llm.model import estimate_text_tokens
 #: 最近这一比例预算内的消息保留原文；其余压缩。
 KEEP_RATIO = 0.15
 #: 配置缺失时的默认窗口，与 ``AgentConfig.context_budget_tokens`` 一致。
-DEFAULT_BUDGET_TOKENS = 8000
+DEFAULT_BUDGET_TOKENS = 200000
 #: 摘要调用的默认超时（秒）。
 DEFAULT_SUMMARY_TIMEOUT = 8.0
 #: 摘要缓存条数。上下文摘要按内容哈希复用，挡住同一轮里判定/思考的重复调用。

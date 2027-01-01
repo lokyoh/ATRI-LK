@@ -183,12 +183,12 @@ class AgentConfig(PluginConfig):
     )
     context_budget_tokens = Field(
         int,
-        8000,
+        200000,
         "上下文 Token 预算",
         "聊天历史注入提示词前的 token 估算上限。超出时较早的消息会压成摘要，"
-        "最近 15% 预算保留原文。默认值8000",
+        "最近 15% 预算保留原文。默认值200000",
         min=1000,
-        max=200000,
+        max=1000000,
     )
     context_summary_timeout = Field(
         int,

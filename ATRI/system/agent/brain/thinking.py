@@ -274,7 +274,7 @@ def should_remind_forgot_send(
 
 class ThinkingModel:
     def __init__(self):
-        budget = int(config.get("context_budget_tokens") or 8000)
+        budget = int(config.get("context_budget_tokens") or 200000)
         self.messages = LLMMessages(budget_tokens=budget)
 
     @staticmethod

@@ -6,6 +6,7 @@ import hashlib
 import json
 import re
 import shutil
+import weakref
 from pathlib import Path
 from typing import Any
 
@@ -15,7 +16,7 @@ from ATRI.exceptions import str_traceback
 from ATRI.log import LLM_LOG_EXTRA, LOGGER_DIR, log
 from ATRI.utils.datetime import now
 
-from .contents import LLMContent, LLMContents, LLMMessages, Sys1Content
+from .contents import LLMContent, LLMContents, LLMMessage, LLMMessages, Sys1Content
 
 LLM_LOG_DIR = LOGGER_DIR / "llm"
 """LLM 输入输出日志根目录"""
@@ -58,6 +59,19 @@ _sink_id: int | None = None
 _initialized = False
 _atexit_registered = False
 _dedup: _FragmentStore | None = None
+
+
+class _MessageLogState:
+    """多轮消息日志的已记录状态。"""
+
+    def __init__(self) -> None:
+        self.seen: list[LLMMessage] = []
+        self.last_response: str | None = None
+
+
+_message_states: weakref.WeakKeyDictionary[LLMMessages, _MessageLogState] = (
+    weakref.WeakKeyDictionary()
+)
 
 _llm_logger = logger.bind(**{LLM_LOG_EXTRA: True})
 
@@ -128,6 +142,7 @@ def init_llm_log(log_root: Path | None = None) -> Path | None:
             backtrace=False,
             diagnose=False,
         )
+        _message_states.clear()
         _dedup = _FragmentStore(root / f"llm-{run_id}-fragments")
         _prune_runs(root)
         _log_header()
@@ -148,6 +163,7 @@ def shutdown_llm_log() -> None:
     _log_file = None
     _initialized = False
     _dedup = None
+    _message_states.clear()
 
 
 def flush_llm_log() -> None:
@@ -177,6 +193,7 @@ def _reset_dedup_fragments() -> None:
     """清空本次日志运行的去重状态（主要供测试使用）。"""
     if _dedup is not None:
         _dedup.reset()
+    _message_states.clear()
 
 
 class _FragmentStore:
@@ -346,11 +363,52 @@ def _render_contents(content: LLMContents) -> str:
     return "\n".join(_render_part(part) for part in content.contents)
 
 
+def _render_message(message: LLMMessage) -> str:
+    return f"[{message.role}]\n{_render_contents(message.content)}"
+
+
 def _render_messages(messages: LLMMessages) -> str:
-    return "\n".join(
-        f"[{message.role}]\n{_render_contents(message.content)}"
-        for message in messages.messages
-    )
+    return "\n".join(_render_message(message) for message in messages.messages)
+
+
+def _render_messages_delta(messages: LLMMessages, response: Any = None) -> str:
+    """多轮消息只记录新增内容，避免重复上一轮提示词和输出。"""
+    state = _message_states.get(messages)
+    rendered_response = _render_response(response) if response is not None else None
+    if state is None:
+        state = _MessageLogState()
+        state.seen.extend(messages.messages)
+        state.last_response = rendered_response
+        _message_states[messages] = state
+        return _render_messages(messages)
+
+    previous_response = state.last_response
+    skipped_response = False
+    new_messages: list[LLMMessage] = []
+    for message in messages.messages:
+        if any(message is seen for seen in state.seen):
+            continue
+        if (
+            not skipped_response
+            and previous_response is not None
+            and message.role == "assistant"
+            and _render_contents(message.content) == previous_response
+        ):
+            skipped_response = True
+            state.seen.append(message)
+            continue
+        new_messages.append(message)
+        state.seen.append(message)
+    state.last_response = rendered_response
+    if not new_messages:
+        return "（本轮无新增内容）"
+    return "\n".join(_render_message(message) for message in new_messages)
+
+
+def _render_log_input(content: Any, response: Any = None) -> str:
+    if isinstance(content, LLMMessages):
+        return _render_messages_delta(content, response)
+    return _dedupe_repeated_blocks(_render_content(content))
 
 
 def _render_content(content: Any) -> str:
@@ -453,7 +511,7 @@ def _format_call(
             f"类型={model_type} | 事件={event} | 耗时={duration:.3f}s | {status}"
         ),
         "--- 输入 ---",
-        _dedupe_repeated_blocks(_render_content(content)),
+        _render_log_input(content, response),
     ]
     if error is None:
         lines.extend(["--- 输出 ---", _render_response(response)])

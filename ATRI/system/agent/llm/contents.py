@@ -139,14 +139,14 @@ class LLMMessage:
 class LLMMessages:
     """带预算裁剪的消息列表。
 
-    保留第一条（思考提示词），其余只留最近的消息：条数上限与 token 预算
-    双重约束，单条超预算时截断正文并在末尾提示，避免多轮思考时上下文
-    线性膨胀直到撞模型上限。
+    保留第一条（思考提示词）和最新一条消息；最新一条是后续功能调用的
+    最新结果，永不压缩，保证模型能看到完整回填。其余旧消息按条数上限
+    与 token 预算丢弃，避免多轮思考时上下文线性膨胀。
     """
 
     def __init__(
         self,
-        budget_tokens: int = 8000,
+        budget_tokens: int = 200000,
         max_messages: int = 32,
     ):
         self.messages: list[LLMMessage] = []
@@ -172,17 +172,13 @@ class LLMMessages:
         first = self.messages[0]
         remaining = self.budget_tokens - first.token_estimate()
         if remaining <= 0:
-            # 首条提示词本身已超预算：仍然保留它，并给最新消息留一点空间。
+            # 首条提示词本身已超预算：仍然保留它，并给其余消息留一点空间。
             remaining = min(256, max(32, self.budget_tokens // 4))
-        kept: list[LLMMessage] = []
-        used = 0
-        for msg in reversed(self.messages[1:]):
-            if not kept:
-                if msg.token_estimate() > remaining:
-                    msg = msg.fit_to(remaining)
-                kept.append(msg)
-                used += msg.token_estimate()
-                continue
+        latest = self.messages[-1]
+        # 最新消息不压缩：即使超出预算也原样保留，只丢弃更早的历史消息。
+        kept: list[LLMMessage] = [latest]
+        used = latest.token_estimate()
+        for msg in reversed(self.messages[1:-1]):
             cost = msg.token_estimate()
             if used + cost > remaining:
                 break

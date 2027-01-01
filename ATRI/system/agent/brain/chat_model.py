@@ -29,6 +29,7 @@ class ChatContext:
 
     role_name: str = "亚托莉"
     personality: str = ""
+    behavior: str = ""
     state: str = ""
     relation: str = ""
     user_identity: str = ""
@@ -97,9 +98,12 @@ class ChatModel:
 
     @classmethod
     def _static_prompt(cls, ctx: ChatContext) -> str:
+        behavior = ctx.behavior.strip()
+        behavior_block = f"# 行为模式\n{behavior}\n" if behavior else ""
         return (
             f"你是{ctx.role_name}。你正在一个 QQ 群里聊天。\n"
             f"# 你的性格\n{ctx.personality or '自然、口语'}\n"
+            f"{behavior_block}"
             "# 说话要求\n"
             "- 像在群里打字，不像写文章\n"
             "- 口语，可以用语气词；不用书面连接词\n"
@@ -231,6 +235,7 @@ def build_context(
     *,
     role_name: str = "亚托莉",
     personality: str = "",
+    behavior: str = "",
     state: str = "",
     relation: str = "",
     user_identity: str = "",
@@ -243,6 +248,7 @@ def build_context(
     return ChatContext(
         role_name=role_name,
         personality=personality,
+        behavior=str(behavior or "").strip(),
         state=state,
         relation=relation,
         user_identity=str(user_identity or "").strip(),

@@ -301,6 +301,32 @@ def test_chat_model_prompt_includes_user_identity():
     assert "# 对方身份" not in plain
 
 
+def test_chat_model_prompt_includes_behavior():
+    from ATRI.system.agent.brain.chat_model import (
+        ChatContext,
+        ChatModel,
+        ChatRenderRequest,
+        build_context,
+    )
+
+    ctx = build_context(
+        personality="活泼、好奇",
+        behavior="- 说话元气，偶尔才说“我是高性能的嘛！”",
+    )
+    prompt = ChatModel._build_prompt(
+        ChatRenderRequest(kind="text", intent="打个招呼"), ctx
+    )
+    assert "# 行为模式" in prompt
+    assert "说话元气" in prompt
+    assert prompt.index("# 你的性格") < prompt.index("# 行为模式")
+    assert prompt.index("# 行为模式") < prompt.index("# 说话要求")
+
+    plain = ChatModel._build_prompt(
+        ChatRenderRequest(kind="text", intent="打个招呼"), ChatContext()
+    )
+    assert "# 行为模式" not in plain
+
+
 def test_describe_identity_master_and_user(monkeypatch):
     from ATRI.system.agent.brain import thinking
 

@@ -572,6 +572,7 @@ class ThinkingModel:
         render_ctx = build_context(
             role_name=ATRI.role_name,
             personality=ATRI.personality,
+            behavior=ATRI.behavior,
             state=get_state_prompt().strip(),
             relation=describe_relation(user_info),
             user_identity=await _describe_identity(
